@@ -1,6 +1,254 @@
 # Changelog
 
+## 6.0.0 — 2026-11-28
+
+Fixes (2026-12-04):
+
+- `metric create "<name>" --on group:<group> --column <key|label>` makes a metric over a group's column, as the help
+  said; it was refused with "Missing --call or --each". `--aggregate` takes sum, avg, min, max or count, `--split`
+  contract or none, `--unit` usd or number, and the activity flags (`--where`, `--value`, `--read`, …) are refused
+  there, where the server would have changed or dropped them.
+- `alert show` uses the app's words: `alerted: N times` with each one Sent, Alerting or Cleared; one fired alert says
+  when it opened and cleared, its evidence, and `messages sent: N` (`message 1`, `message 2`). `episodes`, `acked`,
+  `escalated` and the notification count are gone.
+- `channel add discord` and `channel add webhook` say those destinations can no longer be added (existing ones still
+  receive); `channel add email` and an empty `channel` list point to the app's Settings → Message destinations. A
+  disabled destination named in `--to` says `contract-dev channel enable <id>`, in place of a Settings switch the app
+  does not have.
+- Help: every `--read "t0=token0()"` is quoted (unquoted, the shell refused the line); `watch --abi` and `contract
+  set-abi` say a pasted ABI is read ahead of the explorer's, which only fills in what it lacks (they said the explorer's
+  wins), and `contract show` says which is used; table, group and state metrics say their earlier values are read
+  back where the chain has them (they said "from now on"); the `group rule add` example uses Lido's vault factory, as
+  Uniswap v3's makes over 25 pools a week and is refused.
+- `report create --template` names `--users <Group>` (it said `--user`), and `--user` is refused with "Did you mean
+  --users?". A bad weekday names the flag typed (`--day` or `--on`). `metric events` points to `metric --kind
+  activity` (it named the refused plural).
+
+Alerts no longer remind (2026-12-03): an alert on a condition sends once when it starts and once when it clears, with
+nothing in between. `--remind` and `--no-remind` are refused, and `alert ack` / `alert unack` are gone, each with a
+line saying why. `alert update <name> --when …` now changes the rule of an alert on a metric or on users too, in
+place: the same alert and page, what it had open closed with nothing sent. On users it also takes `--top <N>` (`--top
+all` for the whole group) and `--again-after 7d` (`none` drops it).
+
+Every kind of alert now changes in place, so none is deleted and made again to change its rule: a table's row rule
+and a group's column rule take `--when` and `--column`; a silence alert `--each` and `--for`; an overdue alert
+`--each`, `--answer`, `--match` (`none` drops it) and `--for`; a failures alert `--when`, `--rows`, `--by` (`none`
+drops either) and `--for`. Whatever still breaks the new rule sends nothing again. `alert show` on a failures alert
+answered "Monitor not found" and now shows it, and a row or column rule that no row carries yet is listed, so it can
+be changed and deleted.
+
+Every error from the server now says the flags you typed. The server's tools are shared with the Slack assistant, so
+their refusals name the tool's inputs (`againAfter`, `maxAgeSec`, "when: …", "pass by too"); the CLI now turns those
+back into flags (`--again-after`, `--max-age`, `--when`, `--by`), and a tool the refusal names into its command
+(`create_metric` → `contract-dev metric create`). Quoted values and plain English are left as they are.
+
+A consistency pass over the whole CLI (2026-12-03):
+
+- `group column delete <group> <key|label>` takes a column off a group's table, with the alert that judges it and the
+  metric that rolls it up. A column could be added from the CLI and never removed.
+- No command previews. `metric create --preview` was the last one and is gone; `--preview` on any command is refused
+  with one line (`--preview is gone: every command saves what it makes at once, and its delete removes it`). `table
+  create --preview` used to save the table without saying so.
+
+- A flag another command takes is refused before the command runs (`Unknown flag --formula for contract-dev
+  whoami`). A flag the command takes that did nothing on that line is said after it ran, on stderr: `Note: --sort had
+  no effect here.` Until now both were dropped in silence.
+- A missing argument is said one way on every command: `Missing the alert (name or id): …`, `Missing --on (what the
+  alert is on): …`, each with the line to type. They were worded three ways ("Missing required", "Name the", "Say
+  which").
+
+- A mistyped flag is refused before the command runs, with the closest real flag (`Unknown flag --limt. Did you mean
+  --limit?`). Until now most commands dropped it in silence and ran as if it had not been typed.
+- A mistyped subcommand answers in one line, the same on every command, with the closest match (`Unknown command:
+  contract-dev alert shwo. Did you mean "show"?`), in place of the whole help text.
+- Help fits the terminal: a line wider than the window (some ran to 196 characters) is carried on under its own
+  column, never past 120. Twelve help lines whose columns were a space out are aligned.
+- Every list prints the same way, a header row over aligned columns: `contract`, `wallet`, `channel` and `alert
+  fired` had no header, `metric` had one in capitals, and `table list` set its names to the right. `alert fired` gives
+  times to the minute and says Open or Cleared.
+- `holders` with a flag and no contract said "Cannot read properties of undefined"; it now says the contract is
+  missing. `alert update` with no name says so, in place of "Nothing to change".
+- One word for each thing in what is printed: `status` and the plan line say alerts (they said monitors), `overview`
+  says group (it said segment), and the help no longer names commands that are gone.
+
+`user` is reworded: a group of users is made in one command, and tracking is its own. Until now a workspace had "one
+definition" written whole (`user define`, `user update`), a group was a quoted phrase
+(`--segment "Traders={Swaps} > 0; rank Volume"`) whose numbers had to be defined first, and who is tracked was another
+phrase whose lines replaced each other (`--track "Traders top 800"`). The old words are gone, not kept as other names:
+each is refused with the word to use.
+
+- `contract-dev user create <Group> --type traders|holders|other --who <Event>.<field> [--on <contract|tag:<g>>]
+  [--count <Label>=<Event>] [--sum "<Label>=<Event>.<field> [token …] [show usd]"] [--column …] [--formula …]
+  [--status …] [--rank <Label>] [--when "<rule>"] [--show "<Label>, …"]` makes a group whole: what kind of user it is
+  of, its who lines, its numbers, what it is ranked by.
+- `--type` is required and replaces `--judge`: a group says what it is of, and nothing is guessed from what it ranks
+  by. `traders` are judged by how often they act, and where else its tracked users trade and what they hold are looked
+  up; `holders` are judged on what each holds (the number `--rank` names), and what they hold elsewhere is looked up,
+  their trades are not; `other` (voters, claimers) are judged by how often they act and nothing is looked up
+  elsewhere. `user update <Group> --type …` gives one to a group made before this, which `user show` marks. With no `--when` a user is in the group once it did any of its `--who` events; the count
+  that rule reads is made for an event that has none (`Swaps` for `Swap`). `--when` is for a group cut from numbers that
+  are there already (`user create Whales --when "{Volume} > 1000000"`), and a rule that names a number nobody made is
+  refused with the ones there are. A count and a sum are written label first (`--sum Volume=Swap.amount`, where it was
+  `--sum "Swap.amount:Volume"`). `--on` narrows the group's who lines to a contract or a contract group, and its counts
+  and sums with them.
+- `contract-dev user update <Group> … [--remove <Label>]` changes one group and keeps the rest of it.
+- `contract-dev user delete <name>…` takes out a group (a rule's or a list), a number by its label, or an event's who
+  line. It replaces `user update --remove` and `users segment remove`.
+- `contract-dev user import <file|0x…> --as <Group>` (it was `--segment "<name>"`).
+- `contract-dev user track <Group> [--top <N>] [--by <Label>]` tracks one group and leaves the others as they are;
+  `user track <0x…>…` tracks addresses themselves (kept in a group called Watchlist, which the set takes first);
+  `users untrack <Group|0x…>…` stops; `user track` alone shows who is tracked, of how many the plan allows. The first
+  time a group is tracked by name the command says that the set is now only what is named (until then it is the top of
+  each ranked group, taking turns).
+- `contract-dev user list [<Group>]`, `users summary [<Group>]`, `user list [<Group>] --holdings`: the group is named
+  after the command (it was `--segment <name>`). The command says "group" where it said "segment", the server's own
+  notes and refusals included.
+- `contract-dev user show` prints what is made as the flags that make it, the groups one a line with their counts.
+- Gone: `user define`, `users segment remove`, `--segment`, `--track`, `--priority`, `--judge`.
+
+Changed before release (2026-11-30): `notify` is two commands, `alert` and `report`.
+
+The app's Notifications page became two pages, Alerts and Reports, and the CLI follows it: one command for the alerts,
+one for the reports, each listing its own. Until now `notify` made and listed both, `alert` alone listed what fired,
+and `query monitors`, `query alerts` and `query reports` asked the same three lists again. There is one way to each
+now. The old words are gone, not kept as other names: each is refused with the line to use, built from what was typed
+(`notify add alert "Large swaps" --each Swap …` answers `contract-dev alert create "Large swaps" --each Swap …`).
+
+- `contract-dev alert [--type activity|condition] [--status <status>]` lists the alerts set up (it was
+  `notify --type alert`); `alert create …` makes one with the flags `notify add alert` took; `alert show | set | rename |
+  pause | resume | delete | ack <name>` are what `notify` did for an alert, and `alert unack <name>` hands a
+  reminding alert back.
+- `contract-dev alert fired [--last <n>d | --since <date> [--until <date>]] [--open] [--limit <n>]` is what fired (it
+  was `alert` alone, and `query alerts`): newest first, under a line of how many fired and how many are still open,
+  and how many each alert opened. `alert show <id>`, `alert ack <id>` and `alert unack <id>` still take the id it
+  prints. With `--json` it returns the totals and the rows (`total`, `open`, `byMonitor`, `alert`), no longer a
+  bare list.
+- `contract-dev report [--status active|paused]` lists the reports (it was `notify --type report`);
+  `report create "<name>" …` makes one with the flags `notify add report` took; `report show | set | rename | pause |
+  resume | delete | run <name>` are what `notify` did for a report.
+- A name is looked up on its own list: `alert pause "Daily"` on a report says it is a report and which command has
+  it. An alert and a report may share a name.
+- Gone: `notify` (and `notification`, `notifications`), `incidents` (and `incident`), `query monitors`, `query alerts`,
+  `query reports`, and the older type words `notify add update` and `notify add monitor`. `monitor …` now answers with
+  the `alert` line.
+
+Removed before release (2026-11-30):
+
+- `report create --template daily|weekly` (then `notify add report --template`) is gone, and the server no longer hands out the two templates. A report
+  has only the lines it is given (`--row`, `--table`): the ready-made ones put active wallets, reverted share and a
+  generic volume (tokens moved at today's prices, not a protocol's own) in front of a team that had not chosen them.
+  The flag is refused with what to write instead. A report is daily unless `--day <weekday>` makes it weekly.
+
+Changed before release (2026-12-01):
+
+- A group of contracts is `group:<name>` everywhere: `--on group:"Wildcat markets"`, `--row "transactions@group:Pools"`,
+  `--who "Deposit.owner on group:Vaults"`, `--scope group:pools`. The app, the docs and the `group` command all said
+  group; only this word said `tag:`, and some commands took both. A line with `tag:` anywhere is refused before it runs,
+  with the same line in `group:`.
+
+Changed before release (2026-11-30):
+
+- Users are the workspace's own record alone for now: nothing is read of them outside your contracts, so there are no
+  tracked users and no holdings elsewhere. `user track`, `users untrack`, `user list --holdings` and
+  `alert create --money-moved` are refused with a line saying so, and the help does not list them. Every list and every
+  alert is over a group's largest users. A group's type now only says how its users are judged.
+
+- An alert over a group's users is made where every alert is, with a rule you write:
+  `alert create "<name>" --on users:<Group> --when "<rule>" [--top <N>] [--again-after 7d] [--to <dest>…]`.
+  The rule is judged on each of the group's largest accounts from the workspace's own record, so it holds for every
+  kind of account. It names the group's columns (`{LP now}`), `{State}` and figures over a period: `count(Swap, 7d)`,
+  `sum(Volume, 7d)` (a third word for the period before), `usual(Volume, 7d)` (the account's own average),
+  `hoursSince(Swap)`, `daysSince(Swap)`, `usualGap()`, `ago({LP now}, 7d)`, `peak({LP now}, 30d)`.
+  `--again-after` stops the same account being told of each time its figure crosses the line. `alert` lists,
+  pauses and deletes it like any alert.
+- `user create|update --formula` reads figures over a period: `--formula "Volume 7d=sum(Volume, 7d)"`,
+  `--formula "Vs 30d peak=({LP now} / peak({LP now}, 30d) - 1) * 100; show pct"` (the figures an alert's rule reads).
+  The column shows on the group's page, which now lists the group's own columns, and an alert's rule can name it.
+  It is worked out when users are read, so a group cannot rank by it or be cut by it.
+- An alert over users that cannot judge an account for want of history says "Not enough history".
+- A group's week on a report is `report create "<name>" --users <Group>…` (`--table users:<Group>` is refused with it).
+- Gone, each refused with the line to use: `user alert <Group>` (an alert on accounts "leaving" with its numbers
+  built in), `user alerts`, `user alert remove`, `user brief`. No alert is made by itself any more: a group tracked
+  or made gets none until one is added.
+
+Changed before release (2026-12-01): every command is its noun, singular, as `group`, `table` and `metric create`
+already were: `alert`, `report`, `metric`, `contract`, `user`, `wallet`, `channel`, `skill`. The bare noun lists
+(`contract-dev alert`, `contract-dev contract`). The plural is refused with the same line in the singular
+(`contract-dev alerts create …` says `contract-dev alert create …`), never kept as a second spelling. `wallet` lists the
+watched wallets; `wallet <0x…>` is still any wallet's tokens. `query`'s datasets keep their words (`query events`,
+`query wallets`): they name the rows that come back.
+
+Changed before release (2026-11-30): one verb for each thing done, and one command for each thing. Every thing is made
+with `create`, changed with `update` and removed with `delete`; the bare word lists. A word that went answers with the
+line to say instead, built from what was typed, and sends nothing.
+
+- `alert create` and `alert update` (they were `alert add` and `alert set`); `report create` and `report update`
+  (`report add`, `report set`); `metric create` (`metric define`); `user delete` (`user remove`).
+- An alert is made by `alert create` whatever it is on. New: `--on tag:<group> --column <key> --when "<formula>"`, one
+  alert on every contract of a group and each that joins (it was `group monitor add`), listed as one alert by
+  `contract-dev alert` and paused, resumed and deleted there (`group monitor delete` went too); `--level
+  critical|warning` on an alert on a metric (it was only on `metric monitor`, which went).
+- A metric is made by `metric create` whatever it reads. New: `--on tag:<group> --column <key>` rolls up a column the
+  group's table already has (`metric group` did; `metric create --on tag:<group> --call` still adds the column and
+  rolls it up). Gone: `track`, `track formula`, `untrack` (`metric delete`), `metric table`, `metric group`,
+  `metric events` (`metric --kind activity`). With `track` went the method kinds (`calls`, `reverts`, `revert-rate`,
+  `callers`; not collected since 2026-10-22) and `--calldata` (a read given as raw bytes: `metric create` takes the
+  function, `--call "f(uint256) returns (uint256)"`). `--word <n>` is the value named: `--call "getReserves().reserve1"`.
+- A contract: `watch`, `unwatch` and `rename` are the words; `contract` lists, `contract show` reads one and
+  `contract set-abi` sets an ABI. Gone: `watch list`, `watch add|rename|remove|set-abi`, `contract add|remove|rename`.
+- A wallet takes the same words: `watch wallet` starts, `wallet` lists, `rename` and `unwatch` do the rest. Gone:
+  `wallet add|watch|rename|remove` and `wallet <address>`.
+- An alert is made, changed, paused, renamed and deleted by the assistant's own three tools, `create_alert`,
+  `update_alert` and `delete_alert`, whatever it is on: each flag is the tool's input of the same name, and what a kind
+  of alert does not take is refused by the server in one place for both. What an alert is on is always `--on`: gone
+  are `--on-value` (`--on metric:"<metric>"`), `--metric` (the same), `--on-row` (`--on table:"<table>" --happens
+  finished`), `--on-member` (`--on group:<group> --happens left`), `--on-event` (`--each`) and `--scope` (`--on`);
+  `alert update` takes `--happens`, `--max-age`/`--no-max-age` and `--remind`/`--no-remind` beside `--when`,
+  `--message` and `--to`. `--no-warn` and `--no-digest` (for alerts made before 2026-11-08) are gone.
+- `query data` (the quiet second word for `query table`) is refused; `find` prints Alerts where it printed Monitors.
+- Underneath, the CLI calls the tools by their new names where they changed: `list_fired_alerts` (what fired),
+  `create_metric`, `query_table` (the table under `table`), `create_table` (a row per event under `each`, what the
+  table shows under `question`), `create_alert` for the group-column form. The server still answers the old names.
+
 ## 5.0.0 — 2026-11-17
+
+`users define --column` reads a holding kept per thing (2026-11-28). A contract that keeps what a user holds per thing
+inside it (a share of each price range, a balance per market or token id, read as `balanceOf(owner, id)`) has no one
+view to ask per user. `--column "<Label>=each <Event>.<field>; read <name>=<call> with user(), id(); …; value <expr>"`
+reads once for each thing the user's events name and adds the values up:
+`--column "LP now=each Transfer.id; read bal=balanceOf(address,uint256) with user(), id(); read t=tokenOf(uint256) with id(); fixed t; value usd(bal, t)"`.
+The event needs a `--who` line, which says whose each event is; `user()` is the user and `id()` the thing, the way a
+table's read takes its row's id; the clauses are a sum over event data's (`read`, `fixed`, `field`, `value`). Each
+thing is read at the head of the chain, so the figure is what the user holds today for every thing the workspace's
+history shows it receiving, where a sum of deposits less withdrawals reaches only as far back as that history.
+
+A segment's users are judged in one of two ways, and `users --activity` takes that way's states (2026-11-28). Users
+that do something (traders, voters) are judged each against its own usual pace between actions, not a set number of
+days: `Active`, `Slowing` (silent for twice its usual gap), `Quiet` (three times), `Returned`. Users that hold something
+(LPs, lenders, lockers, holders) are judged on what they hold: `Holding`, `Added`, `Shrinking` (half its highest of the
+last 30 days, or less), `Left`. Which way is told from the segment: one that ranks by a holding (a column read from a
+view, or one sum less another), or whose rule reads one, is judged by what its users hold; any other by what they do.
+`users define --segment` takes `; judge position <Column>` or `; judge activity` to say it outright:
+`--segment "LPs={Deposits} > 0; rank Deposited; judge position Supplied"`. `New`, `Active` and `Dormant` still work
+everywhere (under a segment, Active is a user still with it and Dormant one that is gone).
+
+A table of things shows the columns its command names and nothing else. `--found-label "<word>"` now adds the column
+saying when each row was found, under that header; with none the table has no such column (until 2026-11-25 every table
+showed one, its header read from the opening event's name). `--found-label ""` on update takes it out. The tables made
+before the change keep the header they showed.
+
+`table create` and `table update` take `--sort` on a table of things: how it opens. `--sort "Balance"` orders its rows by
+that column, largest first (`"Balance asc"` for smallest first); `--sort newest` or `--sort oldest` goes by when its
+rows were found. With none it opens newest first; `--sort ""` on update goes back to that. A token's holders by balance:
+`table create "Holders" --on <token> --each Transfer --id to --column "Balance=balanceOf(id()); token <token>" --sort "Balance"`.
+
+A row of a table of things has a page of its own only when the table asks for one: `--row-page` on `table create` or
+`table update` (`--no-row-page` takes it away), or `--detail`, which names columns for the page and so asks for it. Until
+2026-11-25 every table's rows opened one. The tables made before the change keep theirs.
+
+A table of things shows its `--column`, `--count` and `--sum` columns in the order the command names them (they came
+all counts, then all sums, then all reads, and the page then listed them in no fixed order). Formula and status columns
+follow.
 
 `query metric`, `query metrics`, `query table`, `query transactions`, `query transfers`, `query alerts` and `metric show`
 take `--since <date> [--until <date>]`: a window in the past, in UTC dates or times, a date alone as `--until` running
@@ -128,6 +376,62 @@ New: `users`, who uses the protocol. One definition per workspace in the table's
 changes one clause; `users` lists the rows with the query's clauses (`--segment`, `--where`, `--sort`, `--by`);
 `users show` prints the definition, `users show <0x…>` one user; `users import <file> --segment "<name>"` puts a
 list in by hand. The rows are on the Users page.
+
+New on `users --holdings`: idle money by chain and by token (wallets alone), the three largest holders of each idle
+token and of each other protocol, and the new and gone-quiet priority users with their groups, last activity and
+figures. A user's money here that cannot be put in dollars prints `unknown`, never a dash. `users summary` marks a
+biggest action that has another of the same user's in its transaction (a reposition). Every users answer says what
+New, Active and Dormant mean and how far back its sums reach.
+
+New: questions about the users. `users summary ["<group>"]` prints every group at once: its users, its new ones, the
+number it ranks by added up across the group, the share its ten largest hold, its largest users and its biggest single
+actions of the last 7 days. `users --activity New|Active|Dormant` narrows a segment again (the dormant LPs).
+`users show <0x…> --event <Event> [--order recent|oldest|largest|smallest] [--page <n>]` lists one event of a user's
+actions, by time or by the amount each carried; a swap priced per event now prints its dollars. `users --holdings`
+adds where the money is (with you, in other protocols, idle in wallets, owed), the priority users one by one and who
+is new or gone quiet. Fixed: `--total` on `users` added up only the rows printed (a group's total came back as its
+top user's); it, `--where`, `--sort` and `--by` now read every user of the segment, and the first line says how many
+a `--where` kept.
+
+New: the priority set. `users define|update --priority "<Group>[ top <N>][ by <Column>]"` names the users the
+workspace looks at in depth (their holdings everywhere read daily, the Users page's first tab), a set number by plan:
+one line per group (a segment, New, Active or Dormant, or a list imported by hand), the whole group or its top N by
+the segment's rank or a named column, the lines filling the set in the order written. `--priority none` clears it;
+with none declared the set is the top of each ranked segment. `users show` prints who is in it, of how many the plan
+allows, and which line was cut.
+
+New: sums over event data. `--sum "<Label>=each <Event>; read …; fixed …; value <expr>"` adds up a figure worked out
+per event, in `metric define`'s words (a swap priced in its own pool's tokens), and `--sum "<Label>=from table:<name>;
+value <field>"` adds up a field a table already keeps. The same words reuse the same data. `field <name>=<expr>`
+names a step the value uses, so an event with no token amount (a deposit in liquidity units) can be priced.
+
+New: the overview's board. The app's first page shows what the workspace pins to it, and the pins are made here.
+`overview` lists the board: figures, graphs and tables, each in the order it is drawn. `metric pin "<metric>"` puts a
+metric on it as a figure (its value, its day's change and a small trend) and `metric pin "<metric>" --graph` as a
+graph over the day; one metric may be both. `table pin "<table>" [--rows <n>] [--sort "<column>"] [--asc]
+[--columns "<A>, <B>…"]` pins a table's top rows, ranked by `--sort` (largest first; else the table's own order) and
+showing the columns named (else its first few); `users pin ["<segment>"]` does the same for the users. `metric unpin`,
+`table unpin` and `users unpin` take a pin off and change nothing else. A pin joins the end of its kind; `--first` and
+`--after "<name>"` place it. A graph or a table takes the board's whole width; `--half` on two next to each other (graphs come before
+tables) puts them side by side, and `--full` puts one back. Pinning something already pinned changes that pin. The board holds 6 figures, 6 graphs
+and 4 tables, and one more is refused until another is unpinned. `--pin` on `metric define` (`--pin graph`,
+`--pin both`) and on `table create` pins what the command makes. With nothing pinned the overview shows the watched
+contracts and their transactions; with pins, the board takes the left of the page and the transactions run down the
+right. (`metric pin` was documented before and did nothing since 5.0.0; it is back, on the new board.)
+
+New: a row id of several fields. `table create --id owner,rangeId` makes a table whose rows no one field names: a
+liquidity position is its owner and its range together (up to three fields of the opening event). Every event that
+reaches such a row says where each field sits, in the id's order joined with a plus: `--event "Staked.owner+rangeId"`,
+and `on to+id` at the end of `--count` or `--sum`. Two columns may read one event by different fields
+(`--sum "Transfer.amount:Received on to+id"` and `--sum "Transfer.amount:Sent on from+id"`). A read takes the fields by
+name (`--column "Shares=balanceOf(:owner, :rangeId)"`); left out, each argument takes the one field that fits it. The
+zero address in a field of the id names no row (a mint's sender, a burn's receiver). `table show --row` takes the
+fields with a colon between them (`--row 0x…:123`), and a row's answer carries each in full under `idFields`. A
+column over a window (`last 7d`) is not kept on such a table.
+
+New in formulas: `per(a, b)`, a rate. It is `a / b`, 0 when both are 0 (nothing in, nothing out) and no value when
+only `b` is 0; a plain `/` by zero has no value either way, so a ratio written with `/` is blank on every empty row
+(`--formula "Fees per $ emitted=per({Fees 7d}, {Vote allocation} * price(0x…))"`).
 
 ## 4.4.0 — 2026-11-08
 

@@ -69,8 +69,8 @@ describe('watch / unwatch (mainnet contracts)', () => {
     });
 
     it('surfaces a detect failure (unsupported chain, RPC down) verbatim', async () => {
-        mockApi({ 'POST /api/mainnet/accounts/detect': () => ({ status: 400, payload: { error: 'Unsupported chainId' } }) });
-        await expect(watchCommand(['0xAbC', '--chain', '999999'])).rejects.toThrow('Unsupported chainId');
+        mockApi({ 'POST /api/mainnet/accounts/detect': () => ({ status: 400, payload: { error: 'Unsupported --chain' } }) });
+        await expect(watchCommand(['0xAbC', '--chain', '999999'])).rejects.toThrow('Unsupported --chain');
     });
 
     it('list asks for contracts only and prints chain, address, name', async () => {
@@ -84,11 +84,12 @@ describe('watch / unwatch (mainnet contracts)', () => {
                 },
             }),
         });
-        await watchCommand(['list', '--chain', 'arbitrum']);
+        await contractsCommand(['--chain', 'arbitrum']);
         expect(calls[0].path).toBe('/api/mainnet/accounts?accountType=contract&chainId=42161');
         expect(printed()).toEqual([
-            '1        0xaaa  USDC',
-            '42161    0xbbb',
+            'Chain  Address  Name',
+            '1      0xaaa    USDC',
+            '42161  0xbbb',
         ]);
     });
 

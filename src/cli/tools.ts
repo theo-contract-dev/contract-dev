@@ -3,6 +3,7 @@
 // `find`, `describe`, `compare`, `activity query` and `monitor add` read through here, so a
 // person at the terminal and an agent get the same answer to the same question.
 import { apiRequest, ApiRequestError, ResolvedAuth } from './credentials';
+import { cliWords } from './flagWords';
 
 export interface ToolCatalogueEntry {
   name: string;
@@ -25,6 +26,8 @@ interface ToolFailure {
   ok: false;
   error: string;
   code: string | null;
+  /** The CLI command of each tool the refusal names. */
+  commands?: Record<string, string>;
 }
 
 /** A tool's refusal: the server's sentence, written to be shown as it is, and its code. */
@@ -56,13 +59,14 @@ export async function callTool<T = unknown>(auth: ResolvedAuth, name: string, in
   } catch (err) {
     if (err instanceof ApiRequestError) {
       const body = err.payload as Partial<ToolFailure> | null;
-      throw new ToolRunError(body?.error || err.message, body?.code ?? null, err.status);
+      // the refusal in the words typed at the terminal: flags for the tool's inputs, commands for its tools (./flagWords)
+      throw new ToolRunError(cliWords(body?.error || err.message, name, body?.commands), body?.code ?? null, err.status);
     }
     throw err;
   }
   if (!payload || payload.ok !== true) {
     const failed = payload as ToolFailure | null;
-    throw new ToolRunError(failed?.error || `The ${name} tool did not answer.`, failed?.code ?? null, 200);
+    throw new ToolRunError(failed?.error ? cliWords(failed.error, name, failed.commands) : `The ${name} tool did not answer.`, failed?.code ?? null, 200);
   }
   return payload;
 }

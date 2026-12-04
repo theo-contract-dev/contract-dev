@@ -3,6 +3,7 @@ import { flag, parseFlags, requirePositional } from './_args';
 import { apiRequest, loadCredentials, requireAuth, saveCredentials } from '../credentials';
 import { runTool } from '../tools';
 import { loginCommand, planLine, WhoamiPayload } from './login';
+import { showHelp, unknownCommand } from './_help';
 
 const HELP = `contract-dev workspace — the workspace the CLI acts on, and its brief on its protocol
 
@@ -66,12 +67,10 @@ export async function workspaceCommand(args: string[]): Promise<unknown> {
     case 'help':
     case '-h':
     case '--help':
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
-      console.error(`Unknown workspace subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('workspace', sub, ['brief', 'list', 'use']);
   }
 }
 
@@ -95,7 +94,7 @@ async function showActive(): Promise<unknown> {
 
 async function briefCommand(args: string[]): Promise<unknown> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);

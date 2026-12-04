@@ -3,6 +3,7 @@ import { parseFlags, flag, requirePositional } from './_args';
 import { requireAuth } from '../credentials';
 import { callTool, listTools, type ToolCatalogueEntry, type ToolEnvelope } from '../tools';
 import { table } from '../view';
+import { showHelp, unknownCommand } from './_help';
 
 const HELP = `contract-dev tool — the platform's tools, the ones an agent calls, by name
 
@@ -14,12 +15,12 @@ Usage:
 
 \`tool run\` is for scripts and agents: the result is always JSON, and a refusal exits 1 with the
 server's own sentence (--json wraps it as {"error": …}). The human-shaped commands — find,
-describe, compare, activity query, monitor compile — read through the same tools and print tables.
+describe, query, alert create — read through the same tools and print tables.
 
 Examples:
   contract-dev tool run find --input '{"query":"pools"}'
-  contract-dev tool run compare_activity --input '{"scope":{"kind":"group","group":"pools"},"by":"events","event":"Swap"}'
-  contract-dev tool run compile_monitor --input @monitor.json
+  contract-dev tool run describe_contract --input '{"contract":"stETH"}'
+  contract-dev tool run create_alert --input @alert.json
 `;
 
 export async function toolCommand(args: string[] = []): Promise<unknown> {
@@ -35,12 +36,10 @@ export async function toolCommand(args: string[] = []): Promise<unknown> {
     case 'help':
     case '-h':
     case '--help':
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
-      console.error(`Unknown tool subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('tool', sub, ['list', 'show', 'run']);
   }
 }
 

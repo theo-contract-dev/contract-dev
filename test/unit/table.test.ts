@@ -1,7 +1,7 @@
 import { run } from '../../src/cli/index';
 import { mockApi, useEnvAuth, printed } from './_mockApi';
 import { parseFlags } from '../../src/cli/commands/_args';
-import { columnsFrom, readColumnsFrom } from '../../src/cli/commands/table';
+import { columnsAsTyped, columnsFrom, readColumnsFrom } from '../../src/cli/commands/table';
 
 // The table and history commands send the tools their input and print the answer; each test pins the input and a few lines.
 const ok = (result: unknown) => ({ payload: { ok: true, result, ms: 7 } });
@@ -14,7 +14,7 @@ describe('table', () => {
             'POST /api/mainnet/tools/create_table': () =>
                 ok({ created: true, table: { id: 't1', name: 'Withdrawal rounds', listed: false, scope: 'Wildcat markets (87 contracts)', opens: 'WithdrawalBatchCreated', closes: 'WithdrawalBatchClosed' }, sync: { status: 'ready', steps: 3, rows: { open: 16, closed: 1646 } }, note: 'Ready: 16 rows open, 1646 closed.' }),
         });
-        await run(['table', 'create', 'Withdrawal rounds', '--on', 'tag:Wildcat markets', '--each', 'WithdrawalBatchCreated', '--closes', 'WithdrawalBatchClosed', '--count', 'WithdrawalQueued:Queued', '--sum', 'WithdrawalQueued.normalizedAmount', '--hidden']);
+        await run(['table', 'create', 'Withdrawal rounds', '--on', 'group:Wildcat markets', '--each', 'WithdrawalBatchCreated', '--closes', 'WithdrawalBatchClosed', '--count', 'WithdrawalQueued:Queued', '--sum', 'WithdrawalQueued.normalizedAmount', '--hidden']);
         expect(calls[0].body).toEqual({
             input: {
                 name: 'Withdrawal rounds',
@@ -52,7 +52,7 @@ describe('table', () => {
     test('create sends status columns, formulas and the finished rule as the tool takes them', async () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/create_table': () => ok({ created: true, table: { id: 't2', name: 'Withdrawal rounds' } }) });
         await run([
-            'table', 'create', 'Withdrawal rounds', '--on', 'tag:Wildcat markets', '--each', 'WithdrawalBatchCreated',
+            'table', 'create', 'Withdrawal rounds', '--on', 'group:Wildcat markets', '--each', 'WithdrawalBatchCreated',
             '--formula', 'Outstanding={Requested} - {Paid}',
             '--status', 'Stage: Expired=latest(WithdrawalBatchExpired); Paying=seen(WithdrawalBatchPayment); Queued',
             '--status', 'Health: Overdue={Stage} == "Expired" and timeIn({Stage}) > 24h; Healthy',
@@ -121,7 +121,7 @@ describe('query events --since (the history, 5.0.0)', () => {
                 return ok(n === 1 ? { complete: false, resume: true, from: '2026-02-11T00:00:00Z', total: 1708 } : { complete: true, from: '2023-12-19T23:13:59Z', total: 3512, byEvent: [{ event: 'WithdrawalQueued', fired: 3512, value: 851000000 }] });
             },
         });
-        await run(['query', 'events', '--on', 'tag:Wildcat markets', '--each', 'WithdrawalQueued', '--since', 'launch', '--by', 'week', '--tz', 'Australia/Sydney', '--who', 'account', '--read', 'a=asset()', '--value', 'usd(normalizedAmount, a)']);
+        await run(['query', 'events', '--on', 'group:Wildcat markets', '--each', 'WithdrawalQueued', '--since', 'launch', '--by', 'week', '--tz', 'Australia/Sydney', '--who', 'account', '--read', 'a=asset()', '--value', 'usd(normalizedAmount, a)']);
         expect(calls).toHaveLength(2);
         expect(calls[0].body).toEqual({
             input: { events: ['WithdrawalQueued'], scope: { kind: 'group', group: 'Wildcat markets' }, window: 'all', by: 'week', timezone: 'Australia/Sydney', who: 'account', reads: [{ name: 'a', call: 'asset()' }], value: 'usd(normalizedAmount, a)' },
@@ -136,8 +136,8 @@ describe('query events --since (the history, 5.0.0)', () => {
         await run(['query', 'events', '--on', '0x5ab22e9c360807f16dfa34ad5c589055d2871a5b', '--each', 'WithdrawalQueued,WithdrawalExecuted', '--since', 'launch', '--once']);
         expect(calls).toHaveLength(1);
         expect(calls[0].body).toEqual({ input: { events: ['WithdrawalQueued', 'WithdrawalExecuted'], scope: { kind: 'contract', contract: '0x5ab22e9c360807f16dfa34ad5c589055d2871a5b' }, window: 'all' } });
-        await expect(run(['query', 'events', '--on', 'tag:x', '--since', 'launch'])).rejects.toThrow(/Name the events/);
-        await expect(run(['query', 'events', '--on', 'tag:x', '--each', 'Deposit', '--since', 'launch', '--read', 'asset()'])).rejects.toThrow(/name=/);
+        await expect(run(['query', 'events', '--on', 'group:x', '--since', 'launch'])).rejects.toThrow(/Missing --each \(the events\)/);
+        await expect(run(['query', 'events', '--on', 'group:x', '--each', 'Deposit', '--since', 'launch', '--read', 'asset()'])).rejects.toThrow(/name=/);
     });
 });
 
@@ -198,18 +198,18 @@ describe('descriptions', () => {
 
     it('create sends a table of things its description', async () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/create_table': () => ok({ created: true, table: { id: 't1', name: 'Withdrawal rounds' } }) });
-        await run(['table', 'create', 'Withdrawal rounds', '--on', 'tag:Wildcat markets', '--each', 'WithdrawalBatchCreated', '--id', 'expiry', '--description', ' Every withdrawal round, open until paid ']);
+        await run(['table', 'create', 'Withdrawal rounds', '--on', 'group:Wildcat markets', '--each', 'WithdrawalBatchCreated', '--id', 'expiry', '--description', ' Every withdrawal round, open until paid ']);
         expect(calls[0].body).toEqual({ input: { name: 'Withdrawal rounds', opens: 'WithdrawalBatchCreated', group: 'Wildcat markets', id: 'expiry', description: 'Every withdrawal round, open until paid' } });
     });
 
     it('a table built on another keeps the description in the save, out of the question', async () => {
-        const calls = mockApi({ 'POST /api/mainnet/tools/query_data': () => ok({ matched: 1, returned: 1, rows: [{ app: '0x1', volume: 1 }], columns: [{ key: 'app', label: 'app' }, { key: 'volume', label: 'volume' }], saved: { id: 'q1', url: 'u', kept: true, title: 'Integrators' } }) });
+        const calls = mockApi({ 'POST /api/mainnet/tools/query_table': () => ok({ matched: 1, returned: 1, rows: [{ app: '0x1', volume: 1 }], columns: [{ key: 'app', label: 'app' }, { key: 'volume', label: 'volume' }], saved: { id: 'q1', url: 'u', kept: true, title: 'Integrators' } }) });
         await run(['table', 'create', 'Integrators', '--on', 'table:DZap activity', '--description', 'Volume per integrator', '--by', 'app', '--last', '90d']);
         const input = (calls[0].body as { input: Record<string, unknown> }).input;
         // one kind of kept answer since 2026-10-28: a table; `as` and `keep` went with the snapshots
         expect(input.save).toEqual({ title: 'Integrators', description: 'Volume per integrator' });
         expect(input.description).toBeUndefined();
-        expect(input.data).toBe('DZap activity');
+        expect(input.table).toBe('DZap activity');
     });
 
     it('update describes a table over kept rows through its own route, and "" removes it', async () => {
@@ -262,7 +262,7 @@ describe('one grammar (5.0.0): the older flags are refused with the word that re
         await expect(run(['table', 'create', 'X', '--opens', 'LoanOpened'])).rejects.toThrow(/--opens is gone: say --each <Event> --id <field>/);
         await expect(run(['table', 'create', 'X', '--from', 'transfers'])).rejects.toThrow(/--from is gone: say --on table:"<name>" for another table's rows, or --each <Event>/);
         await expect(run(['table', 'create', 'X', '--from=events', '--each', 'Swap'])).rejects.toThrow(/--from is gone/);
-        await expect(run(['table', 'create', 'X', '--group', 'Pools', '--each', 'Swap'])).rejects.toThrow(/--group is gone: say --on tag:<group>/);
+        await expect(run(['table', 'create', 'X', '--group', 'Pools', '--each', 'Swap'])).rejects.toThrow(/--group is gone: say --on group:<group>/);
         await expect(run(['table', 'create', 'X', '--contract', 'Router', '--each', 'Swap'])).rejects.toThrow(/--contract is gone: say --on <contract>/);
         expect(calls).toHaveLength(0);
     });
@@ -270,15 +270,15 @@ describe('one grammar (5.0.0): the older flags are refused with the word that re
     it('table list and table show take --on, and refuse --group and --contract', async () => {
         const noKept = { 'GET /api/mainnet/queries': () => ({ payload: { queries: [] } }) };
         const calls = mockApi({ ...noKept, 'POST /api/mainnet/tools/list_tables': () => ok({ rows: [] }), 'POST /api/mainnet/tools/describe_table': () => ok({ table: 'Loans' }) });
-        await run(['table', 'list', '--on', 'tag:Wildcat markets']);
+        await run(['table', 'list', '--on', 'group:Wildcat markets']);
         expect(calls[0].body).toEqual({ input: { group: 'Wildcat markets' } });
         await run(['table', 'list', '--on', '0x5ab22e9c360807f16dfa34ad5c589055d2871a5b', '--chain', '1']);
         expect(calls[1].body).toEqual({ input: { contract: '0x5ab22e9c360807f16dfa34ad5c589055d2871a5b', chainId: 1 } });
         await run(['table', 'show', 'Loans', '--on', 'Market A', '--by', 'week']);
         expect(calls.find((c) => c.path.endsWith('/describe_table'))?.body).toEqual({ input: { table: 'Loans', contract: 'Market A', by: 'week' } });
-        await expect(run(['table', 'list', '--group', 'Wildcat markets'])).rejects.toThrow(/--group is gone: say --on tag:<group>/);
+        await expect(run(['table', 'list', '--group', 'Wildcat markets'])).rejects.toThrow(/--group is gone: say --on group:<group>/);
         await expect(run(['table', 'show', 'Loans', '--contract', 'Market A'])).rejects.toThrow(/--contract is gone: say --on <contract>/);
-        await expect(run(['table', 'show', 'Loans', '--on', 'tag:Wildcat markets'])).rejects.toThrow(/table show takes --on <contract>/);
+        await expect(run(['table', 'show', 'Loans', '--on', 'group:Wildcat markets'])).rejects.toThrow(/table show takes --on <contract>/);
     });
 
     it('the list names no kinds of table', async () => {
@@ -296,7 +296,7 @@ describe('one grammar (5.0.0): the older flags are refused with the word that re
     it('--rows is gone (a table is made from events, 2026-11-18), and --each on another table is refused', async () => {
         const calls = mockApi({});
         await expect(run(['table', 'create', 'X', '--rows', 'transfers'])).rejects.toThrow(/--rows is gone: a table is made from events \(--each <Event>\), or built on a table that is/);
-        await expect(run(['table', 'create', 'X', '--rows=wallets', '--on', 'tag:pools', '--by', 'wallet', '--count'])).rejects.toThrow(/asked with contract-dev query/);
+        await expect(run(['table', 'create', 'X', '--rows=wallets', '--on', 'group:pools', '--by', 'wallet', '--count'])).rejects.toThrow(/asked with contract-dev query/);
         expect(calls).toHaveLength(0);
         await expect(run(['table', 'create', 'X', '--on', 'table:Big swaps', '--each', 'Swap'])).rejects.toThrow(/takes its rows from it/);
     });
@@ -354,9 +354,10 @@ describe('event columns: from another contract, split by a field, in the token t
                 contract: 'Pool registry',
                 id: 'id',
                 events: ['Bribed.poolId from Voter incentives'],
+                // in the order typed (2026-11-25): the sum was named first
                 columns: [
-                    { label: 'Posts', event: 'Bribed', fold: 'count', on: 'poolId', from: 'Voter incentives', by: 'from' },
                     { label: 'Incentives', event: 'Bribed', field: 'amount', fold: 'sum', on: 'poolId', from: 'Voter incentives', token: 'token' },
+                    { label: 'Posts', event: 'Bribed', fold: 'count', on: 'poolId', from: 'Voter incentives', by: 'from' },
                 ],
             },
         });
@@ -434,5 +435,38 @@ describe('windowed columns and reads on the row\'s own address', () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/update_table': () => ok({ table: { id: 't1', name: 'Pools' } }) });
         await run(['table', 'update', 'Pools', '--column', 'Fee=currentFee(id(), true); on {Hook}']);
         expect(calls[0].body.input).toEqual({ table: 'Pools', columns: [{ label: 'Fee', read: 'currentFee', args: [':id', 'true'], target: '{Hook}' }] });
+    });
+});
+
+describe('a table shows its columns in the order the command names them', () => {
+    it('reads, counts and sums come as typed, not kind by kind', () => {
+        const args = ['Holders', '--column', 'Balance=balanceOf(id())', '--sum', 'Transfer.value:Received on to', '--count', 'Transfer:Transfers', '--sum', 'Transfer.value:Sent on from', '--column', 'Votes=getVotes(id())'];
+        expect(columnsAsTyped(args, parseFlags(args)).map((c) => c.label)).toEqual(['Balance', 'Received', 'Transfers', 'Sent', 'Votes']);
+    });
+    it('a flag written with = keeps its place', () => {
+        const args = ['Holders', '--sum=Transfer.value:Received on to', '--column=Balance=balanceOf(id())'];
+        expect(columnsAsTyped(args, parseFlags(args)).map((c) => c.label)).toEqual(['Received', 'Balance']);
+    });
+});
+
+describe('a table says how it opens and whether its rows have a page (2026-11-25)', () => {
+    useEnvAuth();
+
+    it('create sends --sort and --row-page as the tool takes them, and neither when not said', async () => {
+        const calls = mockApi({ 'POST /api/mainnet/tools/create_table': () => ok({ created: true, table: { id: 't1', name: 'Holders' } }) });
+        await run(['table', 'create', 'Holders', '--on', 'FABLES', '--each', 'Transfer', '--id', 'to', '--column', 'Balance=balanceOf(id())', '--sort', 'Balance', '--row-page']);
+        expect((calls[0].body as { input: Record<string, unknown> }).input).toMatchObject({ sort: 'Balance', rowPage: true });
+        await run(['table', 'create', 'Holders', '--on', 'FABLES', '--each', 'Transfer', '--id', 'to', '--column', 'Balance=balanceOf(id())']);
+        const plain = (calls[1].body as { input: Record<string, unknown> }).input;
+        expect('sort' in plain).toBe(false);
+        expect('rowPage' in plain).toBe(false);
+        expect('foundLabel' in plain).toBe(false);
+    });
+
+    it('update takes the row page away with --no-row-page, and the sort back with --sort ""', async () => {
+        const calls = mockApi({ 'POST /api/mainnet/tools/update_table': () => ok({ table: { id: 't1', name: 'Holders' } }) });
+        await run(['table', 'update', 'Holders', '--no-row-page', '--sort', '']);
+        expect((calls[0].body as { input: Record<string, unknown> }).input).toEqual({ table: 'Holders', sort: '', rowPage: false });
+        await expect(run(['table', 'update', 'Holders', '--row-page', '--no-row-page'])).rejects.toThrow(/Pick one: --row-page or --no-row-page/);
     });
 });

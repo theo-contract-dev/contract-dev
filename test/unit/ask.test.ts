@@ -24,9 +24,9 @@ describe('find', () => {
             { id: 'm1', label: 'stETH supply', kind: 'totalSupply', chainId: 1, address: STETH },
             { id: 'cm1', label: 'Lido deposits', kind: 'event metric', chainId: null, address: '', scope: 'lido' },
         ],
-        monitors: [
-            { id: 'inv1', name: 'Transfer on Lido: stETH', kind: 'eventFired', status: 'ok' },
-            { id: 'inv2', name: 'Treasury floor', kind: null, status: 'breached' },
+        alerts: [
+            { id: 'inv1', name: 'Transfer on Lido: stETH', type: 'activity' },
+            { id: 'inv2', name: 'Treasury floor', type: 'condition', kind: null, status: 'breached' },
         ],
         reports: [],
         destinations: [{ id: 'ch2', kind: 'discord_bot', label: '#alerts', target: 'Acme' }],
@@ -49,9 +49,9 @@ describe('find', () => {
         // a tracked value is on one contract; an event, table or group metric says the group or contract it covers
         expect(out[11]).toMatch(new RegExp(`^ {2}m1 {2,}stETH supply {2,}totalSupply {2,}Ethereum ${STETH}$`));
         expect(out[12]).toMatch(/^ {2}cm1 {2,}Lido deposits {2,}event metric {2,}lido$/);
-        expect(out[14]).toBe('Monitors (2)');
-        expect(out[16]).toMatch(/^ {2}inv1 {2,}Transfer on Lido: stETH {2,}eventFired {2,}ok$/);
-        expect(out[17]).toMatch(/^ {2}inv2 {2,}Treasury floor {2,}custom {2,}breached$/);
+        expect(out[14]).toBe('Alerts (2)');
+        expect(out[16]).toMatch(/^ {2}inv1 {2,}Transfer on Lido: stETH {2,}Activity {2,}—$/);
+        expect(out[17]).toMatch(/^ {2}inv2 {2,}Treasury floor {2,}Condition {2,}breached$/);
         // no Reports block: the section was empty
         expect(out[19]).toBe('Destinations (1)');
         expect(out[21]).toMatch(/^ {2}ch2 {2,}discord_bot {2,}#alerts {2,}Acme$/);
@@ -60,10 +60,10 @@ describe('find', () => {
     });
 
     it('says so when nothing matches, and needs a query', async () => {
-        mockApi({ 'POST /api/mainnet/tools/find': () => ok({ contracts: [], groups: [], metrics: [], monitors: [], reports: [], destinations: [] }) });
+        mockApi({ 'POST /api/mainnet/tools/find': () => ok({ contracts: [], groups: [], metrics: [], alerts: [], reports: [], destinations: [] }) });
         await findCommand(['nothing', 'here']);
         expect(printed()).toEqual(['Nothing in this workspace matches "nothing here".']);
-        await expect(findCommand(['--limit', '5'])).rejects.toThrow(/Say what to find/);
+        await expect(findCommand(['--limit', '5'])).rejects.toThrow(/Missing what to find/);
     });
 });
 
@@ -137,7 +137,7 @@ describe('describe', () => {
             '  Standards  none detected',
             '  Groups     none',
             '  Owner      —',
-            `  ABI        none known (add one with contract-dev contracts set-abi ${STETH} --abi <file>)`,
+            `  ABI        none known (add one with contract-dev contract set-abi ${STETH} --abi <file>)`,
         ]);
     });
 

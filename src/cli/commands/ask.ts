@@ -9,12 +9,13 @@ import { DASH, chainLabel, fmtAge, fmtInt, fmtPct, fmtUsd, nameOr, plural, short
 import { oracleLines, type ConsoleOracles } from './oracles';
 import { STANDARD_LABEL } from './inspect';
 import { parseTimeZone } from './report';
+import { showHelp } from './_help';
 
 const HELP = `contract-dev find / describe — ask the workspace a question
 
 Usage:
   contract-dev find <query>                         What a name points at: contracts (by name, address or a kind word:
-                                                    pools, vaults, tokens, nfts, proxies), groups, metrics, monitors,
+                                                    pools, vaults, tokens, nfts, proxies), groups, metrics, alerts,
                                                     reports, destinations
   contract-dev describe <contract> [--chain <id>]   What a watched contract is: kinds, standards, groups, owner,
                                                     implementation, token; its events and write functions
@@ -35,7 +36,8 @@ export interface FindResult {
   groups: Array<{ group: string; contracts: number }>;
   /** Tracked values (on one contract) and event, table and group metrics (`scope`: the group or contract they cover). */
   metrics: Array<{ id: string; label: string | null; kind: string; chainId: number | null; address: string; scope?: string }>;
-  monitors: Array<{ id: string; name: string; kind: string | null; status: string }>;
+  /** Every alert set up: on a condition (with its state), or sent each time something happens. */
+  alerts: Array<{ id: string; name: string; type: string; kind?: string | null; status?: string }>;
   reports: Array<{ id: string; name: string; cadence: string }>;
   destinations: Array<{ id: string; kind: string; label: string | null; target: string }>;
 }
@@ -64,11 +66,11 @@ export function findSections(r: FindResult): string[][] {
     { header: 'Kind', value: (m) => m.kind },
     { header: 'On', value: (m) => m.scope ?? `${chainLabel(m.chainId)} ${m.address}`, max: 60 },
   ]);
-  section('Monitors', r.monitors, [
+  section('Alerts', r.alerts, [
     { header: 'Id', value: (m) => m.id },
     { header: 'Name', value: (m) => m.name, max: 48 },
-    { header: 'Kind', value: (m) => m.kind ?? 'custom' },
-    { header: 'Status', value: (m) => m.status },
+    { header: 'Type', value: (m) => (m.type === 'activity' ? 'Activity' : 'Condition') },
+    { header: 'Status', value: (m) => m.status ?? DASH },
   ]);
   section('Reports', r.reports, [
     { header: 'Id', value: (x) => x.id },
@@ -86,12 +88,12 @@ export function findSections(r: FindResult): string[][] {
 
 export async function findCommand(args: string[]): Promise<FindResult | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
   const query = (flags._ as string[]).join(' ').trim();
-  if (!query) throw new Error('Say what to find: a name, an address, or a kind word (pools, vaults, tokens).');
+  if (!query) throw new Error('Missing what to find: a name, an address, or a kind word (pools, vaults, tokens).');
   const input: Record<string, unknown> = { query };
   if (flag(flags, 'limit') !== undefined) input.limit = limitFlag(flags, 10, 50);
   const r = await runTool<FindResult>(requireAuth(), 'find', input);
@@ -149,7 +151,7 @@ export function describeLines(d: Described, calleeNames = new Map<string, string
   ];
   if (d.implementation) facts.push(['Implementation', d.implementation]);
   if (d.token) facts.push(['Token', `${d.token.symbol}${d.token.decimals != null ? ` · ${d.token.decimals} decimals` : ''}`]);
-  if (d.events === null) facts.push(['ABI', `none known (add one with contract-dev contracts set-abi ${d.address} --abi <file>)`]);
+  if (d.events === null) facts.push(['ABI', `none known (add one with contract-dev contract set-abi ${d.address} --abi <file>)`]);
   const width = Math.max(...facts.map(([k]) => k.length));
   const lines = [d.name, ...facts.map(([k, v]) => `  ${k.padEnd(width)}  ${v}`)];
 
@@ -195,7 +197,7 @@ export function describeLines(d: Described, calleeNames = new Map<string, string
 
 export async function describeCommand(args: string[]): Promise<Described | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);

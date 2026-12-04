@@ -1,43 +1,46 @@
+// WHAT FIRED — one row each time an alert went off, with its evidence and the messages it sent (no acknowledging and
+// no reminders since 2026-12-03: one message when it starts, one when it clears). Until 6.0.0 this was the `alerts`
+// command itself (and `incidents` before that); `alerts` is now the alerts set up (./alerts), and what they opened is
+// `alert fired` under it, which hands to this module. `alert show <id>` takes a fired id as well as an alert's name.
 import { refuseGoneFlags } from './gone';
 import { lastDays, lastFlag } from '../last';
 import { parseFlags, flag, requirePositional } from './_args';
 import { apiRequest, requireAuth } from '../credentials';
+import { runTool } from '../tools';
 import { formatValue, shortHex, TrackedMetric } from './metrics';
+import { monitorTrigger } from './_alertWords';
+import { table } from '../view';
 
-const HELP = `contract-dev alerts — the workspace's alert episodes
-
-Usage:
-  contract-dev alerts [--last <n>d] [--limit <n>]  What fired (default: --last 7d, and anything still open)
-  contract-dev alerts show <id>                   One episode in full: evidence, deliveries, who acked
-  contract-dev alerts ack <id>                    Stop the reminders (the all-clear still comes)
-  contract-dev alerts unack <id>                  Hand it back — reminders resume
-
-Acking silences repeat pages without silencing the recovery, which pausing the monitor
-would. A window past the plan's history (7 days on Free, 90 days on Team) is clamped by the server.
-`;
-
-interface IncidentRow {
+/** One episode as list_fired_alerts returns it. */
+export interface FiredRow {
   id: string;
-  kind: string;
+  invariantId?: string;
+  level?: string;
+  peakLevel?: string;
   openedAt: string;
-  resolvedAt: string | null;
-  ackedAt: string | null;
-  notifyCount: number;
-  level: string;
-  peakLevel: string;
-  invariantId: string;
-  name: string;
-  exprText: string;
-  warnExprText: string | null;
-  enabled: boolean;
-  chainId: number | null;
-  address: string | null;
-  /** 'rule' for a custom monitor; controlChange / outboundCalls / revertRate for a default */
-  monitorKind?: string;
-  /** a default monitor's own words for the episode */
-  sentence?: string | null;
-  detail?: string | null;
-  txHash?: string | null;
+  resolvedAt?: string | null;
+  /** The app's word for it: Sent (something happened), Alerting (a condition holds) or Cleared. */
+  status?: 'Sent' | 'Alerting' | 'Cleared';
+  chainId?: number | null;
+  address?: string | null;
+  /** The alert that opened it, by name. */
+  alert: string | null;
+  /** What it printed: a default monitor's reading, an event's or a silence's own words; null for a plain threshold. */
+  words: string | null;
+  url?: string | null;
+}
+
+/** list_fired_alerts' answer: the totals first, then the rows. */
+export interface Fired {
+  days: number;
+  total: number;
+  open: number;
+  byLevel?: Record<string, number>;
+  /** How many times each alert alerted in the window. */
+  byAlert?: Record<string, number>;
+  alerts: FiredRow[];
+  more: number;
+  notes?: string[];
 }
 
 // A default monitor's episode carries its reading instead of alias-keyed metric values.
@@ -91,8 +94,9 @@ interface IncidentDetail {
   alertedAt: string | null;
   openInputs: InputEvidence | BuiltinEvidence | WatchEvidence;
   alertInputs: InputEvidence | BuiltinEvidence | WatchEvidence | null;
-  ackedAt: string | null;
-  ackedBy: { name: string | null; email: string | null } | null;
+  /** when its first message went out; null when none has */
+  notifiedAt?: string | null;
+  /** the messages sent so far; a delivery's round is its message, from 0 (the server still sends ackedAt, unused) */
   notifyCount: number;
   deliveries: Array<{
     id: string;
@@ -106,90 +110,108 @@ interface IncidentDetail {
   invariant: {
     id: string;
     name: string;
+    /** eventFired / metricEvent: an alert on something happening, each firing Sent */
+    kind?: string | null;
     exprText: string;
     warnExprText: string | null;
     inputs: Array<{ alias: string; trackedOnchainValue: TrackedMetric | null }>;
   };
 }
 
-export async function incidentsCommand(args: string[]): Promise<unknown> {
-  const [sub, ...rest] = args;
-  switch (sub) {
-    case undefined:
-    case 'list':
-      return await listIncidents(sub === undefined ? args : rest);
-    case 'show':
-      return await showIncident(rest);
-    case 'ack':
-      return await ackIncident(rest, true);
-    case 'unack':
-      return await ackIncident(rest, false);
-    case 'help':
-    case '-h':
-    case '--help':
-      console.log(HELP);
-      return;
-    default:
-      if (sub.startsWith('--')) return await listIncidents(args);
-      console.error(`Unknown alerts subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
-  }
-}
+/**
+ * Its state in the app's words (the alert page's History): something happening is Sent; a condition met is Alerting
+ * until it clears, then Cleared.
+ */
+const firedState = (incident: Pick<IncidentDetail, 'kind' | 'openedAt' | 'notifiedAt' | 'resolvedAt' | 'invariant'>): string =>
+  incident.kind === 'fired' || monitorTrigger(incident.invariant) === 'event'
+    ? `Sent ${incident.notifiedAt ?? incident.openedAt}`
+    : `${incident.resolvedAt ? `Cleared ${incident.resolvedAt}` : 'Alerting'} — opened ${incident.openedAt}`;
 
-async function listIncidents(args: string[]): Promise<IncidentRow[]> {
-  refuseGoneFlags(args, { days: '--last <n>d', range: '--last <n>d', window: '--last <n>d' }, 'alerts');
+/** When an older two-line alert opened on its warning and later crossed its critical line: the app's "Entered critical". */
+const enteredCritical = (incident: Pick<IncidentDetail, 'openedAt' | 'alertedAt' | 'peakLevel'>): string | null => {
+  if (!incident.alertedAt || incident.peakLevel === 'warning') return null;
+  return Date.parse(incident.alertedAt) - Date.parse(incident.openedAt) > 1000 ? incident.alertedAt : null;
+};
+
+const FIRED_LIMIT = 100;
+const FIRED_MAX = 200;
+
+/**
+ * `alert fired [--last <n>d | --since <date> [--until <date>]] [--open] [--limit <n>]`: what fired, newest first,
+ * under a line of totals. The last 7 days unless said; a window past the plan's history is clamped by the server.
+ */
+export async function listFired(args: string[]): Promise<Fired> {
+  refuseGoneFlags(args, { days: '--last <n>d', range: '--last <n>d', window: '--last <n>d' }, 'alert');
   const flags = parseFlags(args);
-  const query: string[] = [];
-  // --last <n>d: whole days (the route's days)
+  const input: Record<string, unknown> = {};
+  // --last <n>d: whole days (the tool's days)
   const last = lastFlag(flags);
-  if (last !== undefined) query.push(`days=${lastDays(last, 'Alerts')}`);
+  if (last !== undefined) input.days = lastDays(last, 'Alerts');
+  // days in the past: --since <date> [--until <date>], a date alone as --until running through that whole day
+  const since = flag(flags, 'since');
+  const until = flag(flags, 'until');
+  if (since === 'true' || until === 'true') throw new Error('--since and --until take a date: --since 2026-11-01 --until 2026-11-15.');
+  if (since !== undefined && last !== undefined) throw new Error('Give --last (back from now, or from --until) or --since (from a date), not both.');
+  if (since !== undefined) input.from = since;
+  if (until !== undefined) input.to = until;
+  if (flag(flags, 'open') === 'true') input.open = true;
   const raw = flag(flags, 'limit');
+  let limit = FIRED_LIMIT;
   if (raw !== undefined) {
-    const n = Number(raw);
-    if (!Number.isInteger(n) || n <= 0) throw new Error('--limit must be a positive integer');
-    query.push(`limit=${n}`);
+    limit = Number(raw);
+    if (!Number.isInteger(limit) || limit <= 0 || limit > FIRED_MAX) throw new Error(`--limit is how many to list, 1 to ${FIRED_MAX}.`);
   }
-  const auth = requireAuth();
-  const { incidents, days } = await apiRequest<{ incidents: IncidentRow[]; days: number }>(
-    auth,
-    'GET',
-    `/api/mainnet/incidents${query.length ? `?${query.join('&')}` : ''}`,
-  );
-  if (!incidents?.length) {
-    console.log(`No alerts in the last ${days} day${days === 1 ? '' : 's'}.`);
-    return [];
+  input.limit = limit;
+  const r = await runTool<Fired>(requireAuth(), 'list_fired_alerts', input);
+  const span = since !== undefined || until !== undefined ? 'in that window' : r.days === 1 ? 'in the last day' : `in the last ${r.days} days`;
+  if (!r.alerts?.length) {
+    console.log(input.open ? `Nothing alerting ${span}.` : `No alerts fired ${span}.`);
+    return r;
   }
-  for (const inc of incidents) {
-    const state = inc.resolvedAt ? `resolved ${inc.resolvedAt}` : 'OPEN';
-    const acked = inc.ackedAt ? '  acked' : '';
-    const where = inc.chainId != null && inc.address ? `  [chain ${inc.chainId} ${shortHex(inc.address)}]` : '';
-    // A default monitor's row says what it saw ("Reverting 6.7% of transactions…"); a rule's says its assertion.
-    const what = inc.sentence ?? inc.exprText;
-    console.log(`${inc.id}  ${inc.peakLevel.padEnd(7)} ${inc.openedAt}  ${state.padEnd(34)} ${inc.name} — ${what}${where}${acked}`);
-  }
-  return incidents;
+  console.log(`${r.total} alert${r.total === 1 ? '' : 's'} fired ${span} · ${r.open} alerting`);
+  const by = Object.entries(r.byAlert ?? {}).sort((a, b) => b[1] - a[1]);
+  if (by.length > 1) console.log(`By alert: ${by.map(([name, n]) => `${name} ${n}`).join(' · ')}`);
+  const stamp = (iso: string | null | undefined): string => (iso ? iso.slice(0, 16).replace('T', ' ') : '');
+  for (const line of table(r.alerts, [
+    { header: 'Id', value: (inc) => inc.id },
+    { header: 'Level', value: (inc) => String(inc.peakLevel ?? inc.level ?? '') },
+    { header: 'Opened (UTC)', value: (inc) => stamp(inc.openedAt) },
+    // the app's words (Sent, Alerting, Cleared), from the server. An older server sends none: something that happened
+    // is stored cleared the moment it opened (nothing to clear), so that one is Sent; the rest Cleared or Alerting
+    { header: 'Status', value: (inc) => ((inc.status ?? (inc.resolvedAt && inc.resolvedAt === inc.openedAt ? 'Sent' : null)) === 'Sent' ? 'Sent' : inc.resolvedAt ? `Cleared ${stamp(inc.resolvedAt)}` : 'Alerting') },
+    // the alert, then what it printed when it has words of its own ("Reverting 6.7% of transactions…", "Transfer fired.")
+    { header: 'Alert', value: (inc) => `${inc.alert ?? ''}${inc.words ? ` — ${inc.words}` : ''}${inc.chainId != null && inc.address ? `  [chain ${inc.chainId} ${shortHex(inc.address)}]` : ''}` },
+  ]))
+    console.log(line);
+  if (r.more > 0) console.log(`(${r.more} more: --limit <n>, up to ${FIRED_MAX}, or a shorter window)`);
+  for (const n of r.notes ?? []) console.log(n);
+  return r;
 }
 
-async function showIncident(args: string[]): Promise<IncidentDetail> {
+/** `alert show <fired id>`: one that fired, in full: its state, its evidence and the messages it sent. */
+export async function showIncident(args: string[]): Promise<IncidentDetail> {
   const flags = parseFlags(args);
-  const id = requirePositional(flags._ as string[], 0, 'incident id');
+  const id = requirePositional(flags._ as string[], 0, 'id (from `contract-dev alert fired`)');
   const auth = requireAuth();
   const { incident } = await apiRequest<{ incident: IncidentDetail }>(auth, 'GET', `/api/mainnet/incidents/${id}`);
   const inv = incident.invariant;
 
-  console.log(`${inv.name}  (incident ${incident.id}, monitor ${inv.id})`);
-  console.log(`  ${incident.resolvedAt ? `resolved ${incident.resolvedAt}` : 'OPEN'}  — peaked at ${incident.peakLevel}, opened ${incident.openedAt}${incident.alertedAt ? `, escalated ${incident.alertedAt}` : ''}`);
+  console.log(`${inv.name}  (fired ${incident.id}, alert ${inv.id})`);
+  // the app's words: Sent, Alerting or Cleared; an older two-line alert says when it went from its warning to critical,
+  // or that it only crossed its warning line. An alert on users opens at warning to say nothing between (usersJudge),
+  // and a metric's alert may be set to warning: neither has a warning line, and the app says no level for them
+  const critical = enteredCritical(incident);
+  const warnedOnly = incident.peakLevel === 'warning' && !!inv.warnExprText;
+  console.log(`  ${firedState(incident)}${warnedOnly ? ' (warning)' : ''}${critical ? `, entered critical ${critical}` : ''}`);
   console.log(`  alert:  ${inv.exprText}`);
   if (inv.warnExprText) console.log(`  warn:   ${inv.warnExprText}`);
-  if (incident.ackedAt) console.log(`  acked:  ${incident.ackedAt}${incident.ackedBy ? ` by ${incident.ackedBy.name ?? incident.ackedBy.email ?? 'a member'}` : ''}`);
   const evidence = incident.alertInputs ?? incident.openInputs;
-  console.log(`  evidence (${incident.alertInputs ? 'at escalation' : 'at open'}):`);
+  console.log(`  evidence${incident.alertInputs ? ' (when it entered critical)' : ''}:`);
   if (isWatchEvidence(evidence)) {
     // an event firing, a silence or an unanswered open: its own words, then what it saw
     console.log(`    ${evidence.words}`);
     if (evidence.watch === 'eventFired') {
-      if (evidence.firings != null) console.log(`    firings:  ${evidence.firings} in this episode (the newest below)`);
+      if (evidence.firings != null) console.log(`    firings:  ${evidence.firings} in this alert (the newest below)`);
       if (evidence.event) console.log(`    event:    ${evidence.event}`);
       if (evidence.txHash) console.log(`    tx:       ${evidence.txHash}${evidence.blockNumber != null ? ` (block ${evidence.blockNumber}${evidence.logIndex != null ? `, log ${evidence.logIndex}` : ''})` : ''}`);
       if (evidence.from) console.log(`    from:     ${evidence.fromLabel ? `${evidence.fromLabel} ` : ''}${evidence.from}`);
@@ -215,19 +237,11 @@ async function showIncident(args: string[]): Promise<IncidentDetail> {
       console.log(`    ${input.alias.padEnd(24)} raw ${e?.raw ?? '—'}${e?.block ? ` @ block ${e.block}` : ''}   now ${now}`);
     }
   }
-  console.log(`  deliveries: ${incident.deliveries.length} (${incident.notifyCount} notification${incident.notifyCount === 1 ? '' : 's'})`);
+  // each message to each destination: a delivery's round is the message it carried (0 when it started, then the all-clear)
+  console.log(`  messages sent: ${incident.notifyCount}`);
   for (const d of incident.deliveries) {
     const dest = d.channel ? `${d.channel.kind} ${d.channel.label ?? d.channel.id}` : 'unknown destination';
-    console.log(`    round ${d.round}  ${d.status.padEnd(9)} ${dest}${d.sentAt ? `  sent ${d.sentAt}` : ''}${d.lastError ? `  error: ${d.lastError}` : ''}`);
+    console.log(`    message ${d.round + 1}  ${d.status.padEnd(9)} ${dest}${d.sentAt ? `  sent ${d.sentAt}` : ''}${d.lastError ? `  error: ${d.lastError}` : ''}`);
   }
   return incident;
-}
-
-async function ackIncident(args: string[], acked: boolean): Promise<{ id: string; acked: boolean }> {
-  const flags = parseFlags(args);
-  const id = requirePositional(flags._ as string[], 0, 'incident id');
-  const auth = requireAuth();
-  await apiRequest(auth, 'PATCH', `/api/mainnet/incidents/${id}`, { acked });
-  console.log(acked ? `Acknowledged ${id} — reminders stop; you'll still hear when it resolves.` : `Un-acknowledged ${id} — reminders resume.`);
-  return { id, acked };
 }

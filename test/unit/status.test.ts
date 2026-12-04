@@ -42,7 +42,7 @@ describe('status', () => {
         expect(out[0]).toBe('Workspace:     Acme (acme)');
         expect(out[1]).toBe('Contracts:     2 on 2 chains');
         expect(out[2]).toBe('Transactions:  1,234 in 24h · 12 failed');
-        expect(out).toContain('Open alerts:   1');
+        expect(out).toContain('Alerting:      1');
         expect(out.some((line) => line.startsWith('Stagenets'))).toBe(false);
     });
 
@@ -58,6 +58,6 @@ describe('status', () => {
         const report = (await statusCommand([]))!;
         expect(report.tx24h).toBeNull();
         expect(printed()[2]).toBe('Transactions:  — in 24h · — failed');
-        expect(printed().at(-1)).toBe('Open alerts:   0');
+        expect(printed().at(-1)).toBe('Alerting:      0');
     });
 });

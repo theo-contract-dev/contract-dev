@@ -43,7 +43,7 @@ describe('query events over a recent window (--last): the events tool', () => {
 
     it('--on tag: is the group, --last the window; --by and one measure group the events; two measures are refused', async () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/query_events': () => ok({ groups: [] }) });
-        await run(['query', 'events', '--on', 'tag:Uniswap v3', '--each', 'Swap', '--by', 'contract', '--by', 'day', '--sum', 'usd(abs(amount0), t0)', '--last', '7d']);
+        await run(['query', 'events', '--on', 'group:Uniswap v3', '--each', 'Swap', '--by', 'contract', '--by', 'day', '--sum', 'usd(abs(amount0), t0)', '--last', '7d']);
         expect(calls[0].body.input).toEqual({ events: ['Swap'], group: 'Uniswap v3', by: ['contract', 'day'], measure: { fn: 'sum', expr: 'usd(abs(amount0), t0)' }, window: '7d' });
         await run(['query', 'events', '--each', 'Swap', '--last', '365d', '--chain', '1']);
         expect(calls[1].body.input).toEqual({ events: ['Swap'], chainId: 1, window: '365d' });
@@ -70,7 +70,7 @@ describe('query events over the whole history (--since): the history tool', () =
 
     it('--since launch reads every firing; --by week, --who, --value and its reads are carried', async () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/event_history': () => ok({ complete: true, events: 4 }) });
-        await run(['query', 'events', '--on', 'tag:Wildcat markets', '--each', 'WithdrawalQueued', '--since', 'launch', '--read', 'a=asset()', '--value', 'usd(normalizedAmount, a)', '--who', 'account', '--by', 'week', '--tz', 'Australia/Sydney']);
+        await run(['query', 'events', '--on', 'group:Wildcat markets', '--each', 'WithdrawalQueued', '--since', 'launch', '--read', 'a=asset()', '--value', 'usd(normalizedAmount, a)', '--who', 'account', '--by', 'week', '--tz', 'Australia/Sydney']);
         expect(calls).toHaveLength(1);
         expect(calls[0].path).toBe('/api/mainnet/tools/event_history');
         expect(calls[0].body.input).toEqual({
@@ -116,35 +116,39 @@ describe('the old question commands and flags (5.0.0)', () => {
             `contract-dev events is gone (5.0.0): every question is contract-dev query. Say: contract-dev query events --on ${POOL} --each Swap --sort "usd(abs(amount0), t0)" --last 7d`,
         );
         expect(goneQuestion('history', ['--group', 'Wildcat markets', '--event', 'WithdrawalQueued', '--who', 'account', '--by', 'week'])).toContain(
-            'contract-dev query events --on "tag:Wildcat markets" --each WithdrawalQueued --who account --by week --since launch',
+            'contract-dev query events --on "group:Wildcat markets" --each WithdrawalQueued --who account --by week --since launch',
         );
         expect(goneQuestion('history', ['steth', '--event', 'Submitted', '--since', '2026-10-01'])).toContain('query events --on steth --each Submitted --since 2026-10-01');
-        expect(goneQuestion('events', ['--group', 'pools', '--event', 'Swap', '--count', '--by', 'day'])).toContain('query events --on tag:pools --each Swap --count --by day');
+        expect(goneQuestion('events', ['--group', 'pools', '--event', 'Swap', '--count', '--by', 'day'])).toContain('query events --on group:pools --each Swap --count --by day');
         await expect(run(['history', 'steth', '--event', 'Submitted'])).rejects.toThrow(/query events --on steth --each Submitted --since launch/);
     });
 
     it('--group, --contract, --event and --window on query are refused with the word that replaces each', async () => {
-        await expect(run(['query', 'transactions', '--group', 'pools'])).rejects.toThrow('--group is gone: say --on tag:<group>');
+        await expect(run(['query', 'transactions', '--group', 'pools'])).rejects.toThrow('--group is gone: say --on group:<group>');
         await expect(run(['query', 'transfers', '--contract', 'Treasury'])).rejects.toThrow('--contract is gone: say --on <contract or wallet>');
         await expect(run(['query', 'contracts', '--group', 'Vaults'])).rejects.toThrow('--group is gone');
         await expect(run(['query', 'events', '--event', 'Swap'])).rejects.toThrow('--event is gone: say --each <Event>');
         await expect(run(['query', 'events', '--each', 'Swap', '--window', '7d'])).rejects.toThrow(/--window is gone: say --last/);
     });
 
-    it('--on reads as table create reads it: a contract or wallet, tag:<group>, workspace; a table is asked by name', async () => {
+    it('--on reads as table create reads it: a contract or wallet, group:<group>, workspace; a table is asked by name', async () => {
         const calls = mockApi({
             'POST /api/mainnet/tools/query_transactions': () => ok({ rows: [], matched: 0, returned: 0 }),
             'POST /api/mainnet/tools/query_transfers': () => ok({ rows: [], matched: 0, returned: 0 }),
             'POST /api/mainnet/tools/query_wallets': () => ok({ rows: [], matched: 0, returned: 0 }),
             'POST /api/mainnet/tools/query_contracts': () => ok({ rows: [], matched: 0, returned: 0 }),
         });
-        await run(['query', 'transactions', '--on', 'tag:pools', '--last', '7d']);
+        await run(['query', 'transactions', '--on', 'group:pools', '--last', '7d']);
         await run(['query', 'transfers', '--on', 'Treasury', '--out']);
         await run(['query', 'wallets', '--on', 'workspace', '--last', '1w']);
-        await run(['query', 'contracts', '--on', 'tag:Vaults']);
+        await run(['query', 'contracts', '--on', 'group:Vaults']);
         expect(calls.map((c) => c.body.input)).toEqual([{ group: 'pools', days: 7 }, { contract: 'Treasury', direction: 'out' }, { days: 7 }, { group: 'Vaults' }]);
-        await expect(run(['query', 'contracts', '--on', 'Treasury'])).rejects.toThrow(/query contracts --on takes tag:<group> or workspace/);
+        await expect(run(['query', 'contracts', '--on', 'Treasury'])).rejects.toThrow(/query contracts --on takes group:<group> or workspace/);
         await expect(run(['query', 'transactions', '--on', 'table:Pools'])).rejects.toThrow('To ask a table, say contract-dev query table "Pools".');
-        await expect(run(['query', 'alerts', '--on', 'tag:pools'])).rejects.toThrow(/query alerts takes no --on/);
+        await expect(run(['query', 'metric', 'Deposits', '--on', 'group:pools'])).rejects.toThrow(/query metric takes no --on/);
+        // 6.0.0: the alerts set up, what fired and the reports are asked by their own commands
+        await expect(run(['query', 'alerts', '--last', '30d'])).rejects.toThrow('contract-dev query alerts is gone (6.0.0): what fired is contract-dev alert fired');
+        await expect(run(['query', 'monitors'])).rejects.toThrow('contract-dev query monitors is gone (6.0.0): the alerts set up are contract-dev alert');
+        await expect(run(['query', 'reports'])).rejects.toThrow('contract-dev query reports is gone (6.0.0): the reports are contract-dev report');
     });
 });

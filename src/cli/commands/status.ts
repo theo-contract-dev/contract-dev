@@ -4,11 +4,12 @@ import { shortHex } from './metrics';
 import type { WatchedAccount } from './watch';
 import { monitorState, type Invariant } from './monitor';
 import type { WhoamiPayload } from './login';
+import { showHelp } from './_help';
 
 const HELP = `contract-dev status — the workspace at a glance
 
 Usage:
-  contract-dev status          Contracts, 24h transactions, metrics, monitors, open alerts
+  contract-dev status          Contracts, 24h transactions, metrics, alerts set up, what is alerting
 
 Add --json for the same figures as JSON.
 `;
@@ -45,7 +46,7 @@ const settle = async <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null
 
 export async function statusCommand(args: string[] = []): Promise<StatusReport | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const auth = requireAuth();
@@ -93,13 +94,15 @@ export async function statusCommand(args: string[] = []): Promise<StatusReport |
   console.log(`Transactions:  ${formatInt(report.tx24h)} in 24h · ${formatInt(report.failed24h)} failed${vitals?.updating ? '  (updating)' : ''}`);
   console.log(`Metrics:       ${formatInt(report.metrics)} tracked`);
   console.log(
-    `Monitors:      ${formatInt(monitors.total)} · ${formatInt(monitors.healthy)} healthy · ${formatInt(monitors.warning)} warning · ${formatInt(monitors.alerting)} alerting${monitors.warming ? ` · ${formatInt(monitors.warming)} warming up` : ''}${monitors.disabled ? ` · ${formatInt(monitors.disabled)} disabled` : ''}`,
+    // the app's words (2026-12-04): Active, Alerting (an older warning line crossed is Alerting too), No data for one not
+    // judged yet, Paused; --json keeps the counts under their own keys
+    `Alerts set up: ${formatInt(monitors.total)} · ${formatInt(monitors.healthy)} active · ${formatInt(monitors.warning + monitors.alerting)} alerting${monitors.warming ? ` · ${formatInt(monitors.warming)} no data yet` : ''}${monitors.disabled ? ` · ${formatInt(monitors.disabled)} paused` : ''}`,
   );
-  console.log(`Open alerts:   ${formatInt(report.openAlerts.length)}`);
+  console.log(`Alerting:      ${formatInt(report.openAlerts.length)}`);
   for (const a of report.openAlerts.slice(0, 10)) {
     const where = a.chainId != null && a.address ? `  [chain ${a.chainId} ${shortHex(a.address)}]` : '';
     console.log(`  ${a.level.padEnd(7)} ${a.name} — ${a.what}${where}  since ${a.since}`);
   }
-  if (report.openAlerts.length > 10) console.log(`  … ${report.openAlerts.length - 10} more (contract-dev alerts)`);
+  if (report.openAlerts.length > 10) console.log(`  … ${report.openAlerts.length - 10} more (contract-dev alert fired --open)`);
   return report;
 }

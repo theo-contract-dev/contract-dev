@@ -1,4 +1,5 @@
 import { monitorCommand, monitorsCommand, channelsCommand, resolveChannelIds, findChannel } from '../../src/cli/commands/monitor';
+import { alertsCommand } from '../../src/cli/commands/alerts';
 import { mockApi, useEnvAuth, printed } from './_mockApi';
 
 const VAULT = '0x1111111111111111111111111111111111111111';
@@ -29,50 +30,38 @@ const invariant = (body: any, id = 'inv1') => ({
     notifyAll: false,
 });
 
-describe('monitor add', () => {
+describe('alert create on a metric (create_alert; add_value_monitor until 2026-12-01)', () => {
     useEnvAuth();
 
     const ok = (result: unknown) => ({ payload: { ok: true, result, ms: 7 } });
-    const made = { monitor: { id: 'inv1', name: 'Treasury · Native balance', rule: 'treasury_native_balance >= 25000', warn: 'treasury_native_balance >= 30000' } };
+    const made = { type: 'condition', kind: 'metric', alert: { id: 'inv1', name: 'Floor', rule: 'treasury_native_balance >= 25000' } };
 
-    it('--when and --warn go to add_value_monitor as formulas, with --to, --name and --max-age', async () => {
-        const calls = mockApi({ 'POST /api/mainnet/tools/add_value_monitor': () => ok(made) });
-        await monitorCommand(['add', 'Treasury · Native balance', '--when', 'value < 25000', '--warn', 'value < 30000', '--to', 'telegram,#alerts', '--name', 'Floor', '--max-age', '900']);
-        expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/add_value_monitor']);
-        expect(calls[0].body.input).toEqual({ value: 'Treasury · Native balance', when: 'value < 25000', warn: 'value < 30000', to: ['telegram', '#alerts'], name: 'Floor', maxAgeSec: 900 });
-        // the rule as written, the way it alerts: the stored rule is the healthy side, which reads backwards
-        expect(printed()[0]).toBe('Created monitor "Treasury · Native balance" (inv1): alerts when value < 25000, warns when value < 30000');
+    it('--when goes as written, with --to, --name and --max-age; another value, the previous reading and a reading a while ago are formulas too', async () => {
+        const calls = mockApi({ 'POST /api/mainnet/tools/create_alert': () => ok(made) });
+        await alertsCommand(['create', 'Floor', '--on', 'metric:Treasury · Native balance', '--when', 'value < 25000', '--to', 'telegram,#alerts', '--max-age', '900']);
+        expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/create_alert']);
+        expect(calls[0].body.input).toEqual({ name: 'Floor', on: 'metric:Treasury · Native balance', when: 'value < 25000', to: ['telegram', '#alerts'], maxAgeSec: 900 });
+        expect(printed()[0]).toBe('Created alert "Floor" (inv1): alerts when value < 25000.');
+        await alertsCommand(['create', 'A', '--on', 'metric:m3', '--when', 'value > {Vault reserves}']);
+        await alertsCommand(['create', 'B', '--on', 'metric:m2', '--when', 'value < previous * 0.99']);
+        await alertsCommand(['create', 'C', '--on', 'metric:m2', '--when', 'value < ago(24h) * 0.8']);
+        expect(calls.slice(1).map((c) => c.body.input.when)).toEqual(['value > {Vault reserves}', 'value < previous * 0.99', 'value < ago(24h) * 0.8']);
     });
 
-    it('another value, the previous reading and a reading a while ago are formulas too', async () => {
-        const calls = mockApi({ 'POST /api/mainnet/tools/add_value_monitor': () => ok(made) });
-        await monitorCommand(['add', 'm3', '--when', 'value > {Vault reserves}', '--warn', 'value > {Vault reserves} * 0.95']);
-        await monitorCommand(['add', 'm2', '--when', 'value < previous * 0.99']);
-        await monitorCommand(['add', 'm2', '--when', 'value < ago(24h) * 0.8']);
-        expect(calls.map((c) => c.body.input)).toEqual([
-            { value: 'm3', when: 'value > {Vault reserves}', warn: 'value > {Vault reserves} * 0.95' },
-            { value: 'm2', when: 'value < previous * 0.99' },
-            { value: 'm2', when: 'value < ago(24h) * 0.8' },
-        ]);
-    });
-
-    it('refuses before calling: no --when, a bare number, an empty --to, a short --max-age, a flag it does not take', async () => {
+    it('refuses before calling: an empty --to, a short --max-age, a flag it does not take', async () => {
         const calls = mockApi({});
-        await expect(monitorCommand(['add', 'm1', '--to', 'ch1'])).rejects.toThrow(/needs its rule: --when "value < 25000"/);
-        await expect(monitorCommand(['add', 'm1', '--when', '25000'])).rejects.toThrow('--when is a formula: --when "value < 25000".');
-        await expect(monitorCommand(['add', 'm1', '--when', 'value < 1', '--warn', '30,000'])).rejects.toThrow('--warn is a formula: --warn "value < 30000".');
-        await expect(monitorCommand(['add', 'm1', '--when', 'value < 1', '--to'])).rejects.toThrow(/--to needs a destination/);
-        await expect(monitorCommand(['add', 'm1', '--when', 'value < 1', '--max-age', '5'])).rejects.toThrow(/at least 30/);
-        await expect(monitorCommand(['add', 'm1', '--below', '25000'])).rejects.toThrow('Unknown flag --below for notify add alert. It takes --when, --warn, --to, --name, --max-age, --per.');
-        await expect(monitorCommand(['add', 'm1', '--when', 'value < 1', '--warn-pct', '5'])).rejects.toThrow(/^Unknown flag --warn-pct for notify add alert\./);
+        await expect(alertsCommand(['create', 'X', '--on', 'metric:m1', '--when', 'value < 1', '--to'])).rejects.toThrow('--to needs a value.');
+        await expect(alertsCommand(['create', 'X', '--on', 'metric:m1', '--when', 'value < 1', '--max-age', '5'])).rejects.toThrow(/at least 30/);
+        await expect(alertsCommand(['create', 'X', '--on', 'metric:m1', '--below', '25000'])).rejects.toThrow('--below is not taken by alert create (try: alert help).');
         expect(calls).toHaveLength(0);
     });
 
-    it('surfaces the server error (e.g. plan cap) verbatim', async () => {
-        mockApi({ 'POST /api/mainnet/tools/add_value_monitor': () => ({ status: 403, payload: { ok: false, error: 'This workspace is on Free and has used all 3 of its monitors.', code: 'UPGRADE_REQUIRED' } }) });
-        await expect(monitorCommand(['add', 'm1', '--when', 'value < 1'])).rejects.toThrow(/used all 3 of its monitors/);
+    it('surfaces the server error (a rule it cannot read, the plan cap) verbatim', async () => {
+        mockApi({ 'POST /api/mainnet/tools/create_alert': () => ({ status: 403, payload: { ok: false, error: 'This workspace is on Free and has used all 3 of its monitors.', code: 'UPGRADE_REQUIRED' } }) });
+        await expect(alertsCommand(['create', 'X', '--on', 'metric:m1', '--when', 'value < 1'])).rejects.toThrow(/used all 3 of its monitors/);
     });
 });
+
 
 describe('channels / --to resolution', () => {
     useEnvAuth();
@@ -89,19 +78,21 @@ describe('channels / --to resolution', () => {
 
     it('disabled destinations are not offered, and say so when named', () => {
         const withDisabled = [...channels, { id: 'ch4', kind: 'slack', enabled: false, label: '#slack-ops', target: 'Acme' }];
-        expect(() => resolveChannelIds(withDisabled, ['#slack-ops'])).toThrow(/disabled destination/);
+        // the app has no switch to enable one again: the command does it
+        expect(() => resolveChannelIds(withDisabled, ['#slack-ops'])).toThrow('"#slack-ops" is a disabled destination. Enable it first: contract-dev channel enable ch4');
         expect(() => resolveChannelIds(withDisabled, ['slack'])).toThrow(/No alert destination matches "slack"/);
     });
 
-    it('channels lists the workspace destinations', async () => {
+    it('channel lists the workspace destinations', async () => {
         mockApi({ 'GET /api/cli/alert-channels': () => ({ payload: { channels } }) });
         await channelsCommand();
-        expect(printed()).toHaveLength(3);
-        expect(printed()[1]).toMatch(/^ch2 {2}discord_bot {2}#alerts/);
+        expect(printed()).toHaveLength(4);
+        expect(printed()[0]).toMatch(/^Id +Kind +Label +Target$/);
+        expect(printed()[2]).toMatch(/^ch2 {2}discord_bot {2}#alerts/);
     });
 });
 
-describe('channels add', () => {
+describe('channel add', () => {
     useEnvAuth();
     beforeEach(() => {
         process.env.CONTRACT_DEV_POLL_MS = '1';
@@ -150,7 +141,7 @@ describe('channels add', () => {
         });
         await channelsCommand(['add', 'slack']);
         expect(calls.some((c) => c.method === 'POST')).toBe(false);
-        expect(printed()).toEqual(['Channels in Acme that can be added:', '  #alerts', '  #treasury  (private)', 'Add one with: contract-dev channels add slack --channel <name>']);
+        expect(printed()).toEqual(['Channels in Acme that can be added:', '  #alerts', '  #treasury  (private)', 'Add one with: contract-dev channel add slack --channel <name>']);
     });
 
     it('several connected Slack workspaces need --workspace, and an unknown channel says how to find it', async () => {
@@ -160,7 +151,9 @@ describe('channels add', () => {
         });
         await expect(channelsCommand(['add', 'slack', '--channel', 'alerts'])).rejects.toThrow(/Several Slack workspaces are connected \(Acme, Beta\): name one with --workspace/);
         await expect(channelsCommand(['add', 'slack', '--workspace', 'beta', '--channel', 'alerts'])).rejects.toThrow(/No channel #alerts in Beta can be added.*\/invite @contract\.dev/);
-        await expect(channelsCommand(['add', 'discord'])).rejects.toThrow(/Discord is connected in the app/);
+        await expect(channelsCommand(['add', 'discord'])).rejects.toThrow(/Discord destinations can no longer be added\. Add one with contract-dev channel add telegram/);
+        await expect(channelsCommand(['add', 'webhook'])).rejects.toThrow(/Webhook destinations can no longer be added/);
+        await expect(channelsCommand(['add', 'email'])).rejects.toThrow('Email is added in the app, under Settings → Message destinations.');
     });
 });
 
@@ -216,69 +209,70 @@ describe('monitors / monitor show / set / lifecycle', () => {
         const out = printed().join('\n');
         expect(out).toMatch(/treasury_native_balance\s+=\s+30,000\s+Treasury · Native balance \(chain 1, 0x1111…1111, m1\)/);
         expect(out).toMatch(/sends to: telegram -100123/);
-        expect(out).toMatch(/inc1 {2}alert {3}opened 2026-09-16T10:00:00Z {2}OPEN/);
+        // the app's History: each time it alerted, Alerting until it clears
+        expect(out).toMatch(/alerted: 1 time \(newest first\)\n {4}inc1 {2}2026-09-16T10:00:00Z {2}Alerting/);
+        expect(out).not.toMatch(/episodes|acked|OPEN/);
     });
 
-    const ruled = (rule: string, warn?: string) => ({ payload: { ok: true, result: { monitor: { id: 'inv1', name: 'Treasury · Native balance', rule, ...(warn ? { warn } : {}) } }, ms: 5 } });
+    const reads = {
+        ...list,
+        'GET /api/mainnet/reports': () => ({ payload: { reports: [], catalogue: {}, quota: null } }),
+        'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
+    };
+    const updated = (c: any) => ({ payload: { ok: true, result: { updated: true, type: 'condition', alert: { id: 'inv1', name: c.body.input.name ?? 'Treasury · Native balance', enabled: c.body.input.enabled ?? true } }, ms: 5 } });
 
-    it('set --when changes the rule through set_value_monitor; --to still patches the destinations', async () => {
-        const calls = mockApi({
-            ...list,
-            'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
-            'POST /api/mainnet/tools/set_value_monitor': () => ruled('treasury_native_balance >= 20000'),
-            'PATCH /api/mainnet/invariants/inv1': (c) => ({ payload: { invariant: { ...existing, ...c.body, exprText: 'treasury_native_balance >= 20000' } } }),
-        });
-        await monitorCommand(['set', 'Treasury · Native balance', '--when', 'value < 20000', '--to', '#ops']);
-        expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.path, c.body])).toEqual([
-            ['/api/mainnet/tools/set_value_monitor', { input: { monitor: 'inv1', when: 'value < 20000' } }],
-            ['/api/mainnet/invariants/inv1', { channelIds: ['ch3'] }],
-        ]);
-        expect(printed().at(-1)).toBe('Updated "Treasury · Native balance": alerts when value < 20000');
+    it('update sends update_alert on the alert by its id: --when, --to and --max-age in one call', async () => {
+        const calls = mockApi({ ...reads, 'POST /api/mainnet/tools/update_alert': updated });
+        await alertsCommand(['update', 'Treasury · Native balance', '--when', 'value < 20000', '--to', '#ops', '--no-max-age']);
+        expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.path, c.body])).toEqual([['/api/mainnet/tools/update_alert', { input: { alert: 'inv1', when: 'value < 20000', maxAgeSec: 0, to: ['#ops'] } }]]);
+        expect(printed().at(-1)).toBe('Updated "Treasury · Native balance": alerts when value < 20000; no stale line; sends to #ops.');
+        await alertsCommand(['update', 'inv1', '--to', 'none']);
+        expect(calls.filter((c) => c.method !== 'GET').at(-1)?.body).toEqual({ input: { alert: 'inv1', to: [] } });
     });
 
-    it('set --warn alone sets the warning tier; --no-warn drops it; nothing to change, a bare number or another flag is refused', async () => {
+    it('update refuses before calling: nothing to change, a warning line, a flag set when the alert is made', async () => {
+        const calls = mockApi(reads);
+        await expect(alertsCommand(['update', 'inv1'])).rejects.toThrow(/Nothing to change/);
+        await expect(alertsCommand(['update', 'inv1', '--warn', 'value < 30000'])).rejects.toThrow('An alert on a condition has one line: --when.');
+        await expect(alertsCommand(['update', 'inv1', '--no-warn'])).rejects.toThrow('--no-warn is gone (6.0.0)');
+        await expect(alertsCommand(['update', 'inv1', '--on', 'metric:Other'])).rejects.toThrow('--on is set when the alert is made. alert update takes --name');
+        await expect(alertsCommand(['update', 'inv1', '--remind', '--no-remind'])).rejects.toThrow('Alerts no longer remind');
+        expect(calls).toHaveLength(0);
+    });
+
+    it('rename / pause / resume / delete go through update_alert and delete_alert; snooze / unsnooze patch the alert', async () => {
         const calls = mockApi({
-            ...list,
-            'POST /api/mainnet/tools/set_value_monitor': (c) => (c.body.input.warn ? ruled('treasury_native_balance >= 25000', 'treasury_native_balance >= 30000') : ruled('treasury_native_balance >= 25000')),
+            ...reads,
+            'POST /api/mainnet/tools/update_alert': updated,
+            'POST /api/mainnet/tools/delete_alert': () => ({ payload: { ok: true, result: { deleted: true, name: 'Treasury floor', type: 'condition' }, ms: 5 } }),
             'PATCH /api/mainnet/invariants/inv1': (c) => ({ payload: { invariant: { ...existing, ...c.body } } }),
         });
-        await monitorCommand(['set', 'inv1', '--warn', 'value < 30000']);
-        expect(printed().at(-1)).toBe('Updated "Treasury · Native balance": warns when value < 30000');
-        await monitorCommand(['set', 'inv1', '--no-warn', '--no-max-age']);
-        expect(printed().at(-1)).toBe('Updated "Treasury · Native balance": no warning');
-        expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.body])).toEqual([
-            ['POST', { input: { monitor: 'inv1', warn: 'value < 30000' } }],
-            ['POST', { input: { monitor: 'inv1', noWarn: true } }],
-            ['PATCH', { maxInputAgeSec: null }],
-        ]);
-        await expect(monitorCommand(['set', 'inv1'])).rejects.toThrow(/Nothing to change/);
-        await expect(monitorCommand(['set', 'inv1', '--warn', '30000'])).rejects.toThrow('--warn is a formula: --warn "value < 30000".');
-        await expect(monitorCommand(['set', 'inv1', '--below', '20000'])).rejects.toThrow('Unknown flag --below for notify set. It takes --when, --warn, --no-warn, --to, --max-age, --no-max-age, --name.');
-        expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(3);
-    });
-
-    it('rename / pause / resume / snooze / unsnooze / delete', async () => {
-        const calls = mockApi({
-            ...list,
-            'PATCH /api/mainnet/invariants/inv1': (c) => ({ payload: { invariant: { ...existing, ...c.body } } }),
-            'DELETE /api/mainnet/invariants/inv1': () => ({ payload: { ok: true } }),
-        });
-        await monitorCommand(['rename', 'inv1', 'Treasury', 'floor']);
-        await monitorCommand(['pause', 'inv1']);
-        await monitorCommand(['resume', 'inv1']);
+        await alertsCommand(['rename', 'inv1', 'Treasury floor']);
+        await alertsCommand(['pause', 'inv1']);
+        await alertsCommand(['resume', 'inv1']);
         await monitorCommand(['snooze', 'inv1', '2h']);
         await monitorCommand(['unsnooze', 'inv1']);
-        await monitorCommand(['delete', 'inv1']);
+        await alertsCommand(['delete', 'inv1']);
         const writes = calls.filter((c) => c.method !== 'GET');
-        expect(writes.map((c) => c.method)).toEqual(['PATCH', 'PATCH', 'PATCH', 'PATCH', 'PATCH', 'DELETE']);
-        expect(writes[0].body).toEqual({ name: 'Treasury floor' });
-        expect(writes[1].body).toEqual({ enabled: false });
-        expect(writes[2].body).toEqual({ enabled: true });
+        expect(writes.map((c) => [c.method, c.path.replace('/api/mainnet/', '')])).toEqual([
+            ['POST', 'tools/update_alert'],
+            ['POST', 'tools/update_alert'],
+            ['POST', 'tools/update_alert'],
+            ['PATCH', 'invariants/inv1'],
+            ['PATCH', 'invariants/inv1'],
+            ['POST', 'tools/delete_alert'],
+        ]);
+        expect(writes[0].body).toEqual({ input: { alert: 'inv1', name: 'Treasury floor' } });
+        expect(writes[1].body).toEqual({ input: { alert: 'inv1', enabled: false } });
+        expect(writes[2].body).toEqual({ input: { alert: 'inv1', enabled: true } });
         expect(new Date(writes[3].body.snoozedUntil).getTime()).toBeGreaterThan(Date.now() + 119 * 60_000);
         expect(writes[4].body).toEqual({ snoozedUntil: null });
+        expect(writes[5].body).toEqual({ input: { alert: 'inv1' } });
+        expect(printed()).toEqual(expect.arrayContaining(['Renamed "Treasury · Native balance" to "Treasury floor".', 'Paused "Treasury · Native balance" — nothing sends until it is resumed.', 'Deleted alert "Treasury · Native balance" (inv1) and its history.']));
         await expect(monitorCommand(['snooze', 'inv1', '2020-01-01'])).rejects.toThrow(/in the future/);
     });
 });
+
 
 describe('default monitors and destinations', () => {
     useEnvAuth();
@@ -337,7 +331,7 @@ describe('default monitors and destinations', () => {
         expect(out).toMatch(/excluded: 1:0x5555555555555555555555555555555555555555/);
     });
 
-    it('channels test / disable / enable / remove act on one destination by id, label or kind', async () => {
+    it('channel test / disable / enable / remove act on one destination by id, label or kind', async () => {
         const calls = mockApi({
             'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
             'POST /api/cli/alert-channels/ch1/test': () => ({ payload: { ok: true } }),

@@ -1,5 +1,5 @@
-import { Interface } from 'ethers';
-import { trackCommand, untrackCommand, metricsCommand, expandScientific } from '../../src/cli/commands/metrics';
+
+import { trackCommand, metricsCommand } from '../../src/cli/commands/metrics';
 import { mockApi, useEnvAuth, printed } from './_mockApi';
 
 const VAULT = '0x1111111111111111111111111111111111111111';
@@ -11,185 +11,28 @@ const created = (body: any, id = 'm1') => ({
     payload: { trackedMetric: { id, chainId: body.chainId, address: body.address, kind: body.kind, label: body.label ?? null, params: body.params ?? null, enabled: true }, created: true },
 });
 
-describe('track', () => {
+describe('track and untrack are gone (6.0.0): a metric is made one way', () => {
     useEnvAuth();
 
-    it('native-balance names the metric after the watched account, like the app', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({
-                payload: { accounts: [{ id: 'c1', chainId: 1, chainIds: [1], address: VAULT, accountType: 'contract', name: 'Treasury' }] },
-            }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await trackCommand([VAULT, 'native-balance']);
-        expect(calls[0].path).toBe('/api/mainnet/accounts?accountType=contract');
-        expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ chainId: 1, address: VAULT, kind: 'nativeBalance', label: 'Treasury · Native balance' });
-        expect(printed()[0]).toMatch(/Tracking Treasury · Native balance on chain 1 \(id: m1\)/);
-    });
-
-    it('takes a watched contract by name, for the contract and for --token', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({
-                payload: { accounts: [
-                    { id: 'c1', chainId: 1, chainIds: [1], address: VAULT, accountType: 'contract', name: 'Treasury' },
-                    { id: 'c2', chainId: 1, chainIds: [1], address: TOKEN, accountType: 'contract', name: 'eETH' },
-                ] },
-            }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await trackCommand(['Treasury', 'erc20-balance', '--token', 'eETH', '--label', 'Treasury eETH']);
-        const post = calls.find((c) => c.method === 'POST')!;
-        expect(post.body).toMatchObject({ chainId: 1, address: VAULT, kind: 'tokenBalance', params: { token: TOKEN }, label: 'Treasury eETH' });
-        await expect(trackCommand(['0x12', 'native-balance'])).rejects.toThrow(/0x address or a watched contract's name/);
-    });
-
-    it('a repeat track answers with the existing metric', async () => {
-        mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => ({ status: 200, payload: { trackedMetric: { id: 'm1', chainId: 1, address: c.body.address, kind: c.body.kind, label: c.body.label ?? null, params: null, enabled: true }, created: false } }),
-        });
-        await trackCommand([VAULT, 'native-balance', '--chain', '1', '--label', 'Bal']);
-        expect(printed()[0]).toMatch(/^Already tracking Bal on chain 1 \(id: m1\)/);
-    });
-
-    it('export prints the history as csv, or the payload as json', async () => {
-        const metric = { id: 'm1', chainId: 1, address: VAULT, kind: 'nativeBalance', label: 'Bal', params: null, enabled: true, lastValue: 2 };
-        mockApi({
-            'GET /api/mainnet/tracked-metrics': () => ({ payload: { trackedMetrics: [metric] } }),
-            'GET /api/mainnet/tracked-metrics/m1/series': () => ({
-                payload: { trackedMetric: metric, points: [{ at: '2026-09-27T09:00:00Z', value: 1.5, blockNumber: 10, txHash: '0xabc' }, { at: '2026-09-27T10:00:00Z', value: 2 }], prev: null },
-            }),
-        });
-        await metricsCommand(['export', 'Bal', '--last', '7d']);
-        expect(printed()).toEqual(['at,value,block,tx', '2026-09-27T09:00:00Z,1.5,10,0xabc', '2026-09-27T10:00:00Z,2,,']);
-        await expect(metricsCommand(['export', 'Bal', '--format', 'xml'])).rejects.toThrow(/--format/);
-    });
-
-    it('falls back to short hex when the subject is not watched; --label wins outright', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await trackCommand([VAULT, 'native-balance', '--chain', '8453']);
-        expect(calls[1].body.label).toBe('0x1111…1111 · Native balance');
-        expect(calls[1].body.chainId).toBe(8453);
-
-        await trackCommand([VAULT, 'native-balance', '--chain', '1', '--label', 'Treasury']);
-        expect(calls[2].body).toEqual({ chainId: 1, address: VAULT, kind: 'nativeBalance', label: 'Treasury' }); // no accounts lookup
-
-        // not watched and no --chain: asked for, never assumed (2026-10-23)
-        await expect(trackCommand([VAULT, 'native-balance'])).rejects.toThrow(`Say which chain ${VAULT} is on`);
-        expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2);
-    });
-
-    it('erc20-balance needs --token', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await expect(trackCommand([VAULT, 'erc20-balance', '--chain', '1'])).rejects.toThrow(/--token/);
-        await trackCommand([VAULT, 'erc20-balance', '--chain', '1', '--token', TOKEN]);
-        expect(calls.at(-1)!.body.kind).toBe('tokenBalance');
-        expect(calls.at(-1)!.body.params).toEqual({ token: TOKEN });
-    });
-
-    it('total-supply and balance-of are no longer kinds (2026-10-14): both are `function` on the token', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await expect(trackCommand([TOKEN, 'total-supply'])).rejects.toThrow(/Unknown kind "total-supply"/);
-        await expect(trackCommand([TOKEN, 'balance-of', '--holder', HOLDER])).rejects.toThrow(/Unknown kind "balance-of"/);
-        expect(calls).toHaveLength(0);
-        // the same read, spelled as a function call with the holder as its argument
-        await trackCommand([TOKEN, 'function', '--chain', '1', '--function', 'balanceOf(address) returns (uint256)', '--args', HOLDER]);
-        expect(calls.at(-1)!.body.kind).toBe('functionResult');
-        expect(calls.at(-1)!.body.params.calldata).toBe('0x70a08231' + HOLDER.slice(2).toLowerCase().padStart(64, '0'));
-    });
-
-    it('function encodes a human-readable signature + args with ethers', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await trackCommand([VAULT, 'function', '--chain', '1', '--function', 'convertToAssets(uint256) returns (uint256)', '--args', '1e18', '--decimals', '18']);
-        const expected = new Interface(['function convertToAssets(uint256)']).encodeFunctionData('convertToAssets', ['1000000000000000000']);
-        expect(calls[1].body.params).toEqual({ calldata: expected, signature: 'convertToAssets(uint256) → uint256', decimals: 18 });
-        expect(calls[1].body.label).toBe('0x1111…1111.convertToAssets');
-    });
-
-    it('function: a multi-value return must pick a word; signed outputs are flagged', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        const sig = 'getReserves() returns (uint112,uint112,uint32)';
-        await expect(trackCommand([VAULT, 'function', '--chain', '1', '--function', sig])).rejects.toThrow(/--word/);
-        await trackCommand([VAULT, 'function', '--chain', '1', '--function', sig, '--word', '1']);
-        expect(calls.at(-1)!.body.params.wordIndex).toBe(1);
-        expect(calls.at(-1)!.body.params.signed).toBeUndefined();
-        expect(calls.at(-1)!.body.label).toBe('0x1111…1111.getReserves #1');
-
-        await trackCommand([VAULT, 'function', '--chain', '1', '--function', 'latestAnswer() returns (int256)']);
-        expect(calls.at(-1)!.body.params.signed).toBe(true);
-    });
-
-    it('function: raw --calldata is accepted as-is', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }),
-            'POST /api/mainnet/tracked-metrics': (c) => created(c.body),
-        });
-        await trackCommand([VAULT, 'function', '--chain', '1', '--calldata', '0x18160DDD', '--signed']);
-        expect(calls[1].body.params).toEqual({ calldata: '0x18160ddd', signed: true });
-        await expect(trackCommand([VAULT, 'function', '--chain', '1', '--calldata', '0x1234'])).rejects.toThrow(/--calldata/);
-        await expect(trackCommand([VAULT, 'function', '--chain', '1', '--calldata', '0x18160ddd', '--function', 'x()'])).rejects.toThrow(/not both/);
-    });
-
-    it('argument count mismatches are caught before the request', async () => {
-        mockApi({ 'GET /api/mainnet/accounts': () => ({ payload: { accounts: [] } }) });
-        await expect(trackCommand([VAULT, 'function', '--chain', '1', '--function', 'balanceOf(address)'])).rejects.toThrow(/takes 1 argument, got 0/);
-    });
-
-    it('tvl is no longer a kind: refused before anything is sent', async () => {
+    it('track is refused with the metric create line that reads the same thing', async () => {
         const calls = mockApi({});
-        await expect(trackCommand([VAULT, 'tvl'])).rejects.toThrow(/Unknown kind "tvl"/);
+        await expect(trackCommand([VAULT, 'native-balance'])).rejects.toThrow(`contract-dev metric create "<name>" --on ${VAULT} --call "balance(self)"`);
+        await expect(trackCommand(['Treasury', 'erc20-balance', '--token', 'eETH'])).rejects.toThrow(/metric create "<name>" --on Treasury --call "balanceOf\(self\) on <token>"/);
+        await expect(trackCommand([VAULT, 'function', '--function', 'totalSupply() returns (uint256)'])).rejects.toThrow(/`contract-dev track` is gone \(6\.0\.0\).*--call "<view>"/);
+        await expect(trackCommand(['formula', VAULT, '--label', 'Rate'])).rejects.toThrow(/`contract-dev track formula` is gone.*--call "<a>=<read>" --call "<b>=<read>" --value "<expr>"/);
+        await expect(metricsCommand(['track', VAULT, 'native-balance'])).rejects.toThrow(/metric create/);
+        // nothing is made on the way to the refusal
         expect(calls).toHaveLength(0);
     });
 
-    it('trace kinds: a signature becomes its selector, windows are validated, callers filter', async () => {
-        const calls = mockApi({ 'POST /api/mainnet/tracked-metrics': (c) => created(c.body) });
-        await trackCommand([VAULT, 'calls', '--chain', '1', '--method', 'transfer(address,uint256)', '--window', '15m', '--except', `${HOLDER},${TOKEN}`]);
-        expect(calls[0].body.kind).toBe('callCount');
-        expect(calls[0].body.params).toEqual({
-            selector: '0xa9059cbb',
-            signature: 'transfer(address,uint256)',
-            windowSec: 900,
-            callers: { mode: 'except', addresses: [HOLDER.toLowerCase(), TOKEN.toLowerCase()] },
-        });
-        expect(calls[0].body.label).toBeUndefined();
-
-        await trackCommand([VAULT, 'revert-rate', '--chain', '1', '--method', '0xA9059CBB']);
-        expect(calls[1].body.kind).toBe('revertRate');
-        expect(calls[1].body.params).toEqual({ selector: '0xa9059cbb', windowSec: 3600 });
-
-        await expect(trackCommand([VAULT, 'callers', '--chain', '1', '--window', '2h'])).rejects.toThrow(/--window must be one of/);
-        await expect(trackCommand([VAULT, 'callers', '--chain', '1', '--only', HOLDER, '--except', TOKEN])).rejects.toThrow(/not both/);
-        // gas-p95 was retired 2026-10-14: no longer a kind the CLI knows, so nothing is posted.
-        await expect(trackCommand([VAULT, 'gas-p95'])).rejects.toThrow(/Unknown kind "gas-p95"/);
-        expect(calls).toHaveLength(2);
-    });
-
-    it('rejects a bad address or kind before any request', async () => {
+    it('the other older spellings each say the line to use', async () => {
         mockApi({});
-        await expect(trackCommand(['0xnope', 'native-balance'])).rejects.toThrow(/address must be a 0x address/);
-        await expect(trackCommand([VAULT, 'balance'])).rejects.toThrow(/Unknown kind "balance"/);
-    });
-
-    it('expandScientific', () => {
-        expect(expandScientific('1e18')).toBe('1000000000000000000');
-        expect(expandScientific('2.5e3')).toBe('2500');
-        expect(expandScientific('123')).toBe('123');
-        expect(() => expandScientific('1.5e0')).toThrow(/not an integer/);
+        await expect(metricsCommand(['define', 'Supply', '--on', 'steth', '--call', 'totalSupply()'])).rejects.toThrow('Say: contract-dev metric create Supply --on steth --call "totalSupply()"');
+        await expect(metricsCommand(['untrack', 'm1'])).rejects.toThrow('Say: contract-dev metric delete m1');
+        await expect(metricsCommand(['group', 'Held', '--on', 'group:markets', '--column', 'held'])).rejects.toThrow(/metric create "<name>" --on group:<group> --column <key>/);
+        await expect(metricsCommand(['table', 'Open', '--on', 'table:Loans'])).rejects.toThrow(/metric create "<name>" --on table:"<table>"/);
+        await expect(metricsCommand(['monitor', 'Fees', '--name', 'Spike', '--when', 'total(1h) > 5'])).rejects.toThrow(/alert create "<name>" --on metric:"<metric>" --when "<formula>"/);
+        await expect(metricsCommand(['events'])).rejects.toThrow(/Say: contract-dev metric --kind activity/);
     });
 });
 
@@ -224,9 +67,9 @@ describe('metrics / untrack', () => {
         const r = (await metricsCommand([])) as unknown[];
         expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/list_metrics']);
         const out = printed();
-        expect(out[0]).toMatch(/^KIND {6}NAME/);
+        expect(out[0]).toMatch(/^Kind +Name +On +Reads +Unit +Id$/);
         expect(out[1]).toMatch(/^state {5}stETH supply .*Lido stETH .*totalSupply\(\) .*m1$/);
-        expect(out[2]).toMatch(/^activity {2}Swap fees .*Uniswap v3 .*Swap .*usd {5}e1$/);
+        expect(out[2]).toMatch(/^activity {2}Swap fees .*Uniswap v3 .*Swap .*usd +e1$/);
         expect(out[3]).toMatch(/e2 {2}\(hidden\)$/);
         expect(r).toHaveLength(3);
         // --kind narrows it on the server; the old filters by address still list tracked values alone
@@ -277,18 +120,11 @@ describe('metrics / untrack', () => {
         await expect(metricsCommand(['decimals', 'm2', '40'])).rejects.toThrow(/between 0 and 36/);
     });
 
-    it('untrack takes several refs and DELETEs each', async () => {
-        const calls = mockApi({
-            'GET /api/mainnet/tracked-metrics': () => ({ payload: { trackedMetrics: metrics } }),
-            'DELETE /api/mainnet/tracked-metrics/m1': () => ({ payload: { ok: true } }),
-            'DELETE /api/mainnet/tracked-metrics/m3': () => ({ payload: { ok: true } }),
-        });
-        await untrackCommand(['m1', 'm3']);
-        expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([
-            '/api/mainnet/tracked-metrics/m1',
-            '/api/mainnet/tracked-metrics/m3',
-        ]);
-        expect(printed()[0]).toMatch(/monitors reading it are gone/);
+    it('delete goes through the one tool, whichever kind the metric is', async () => {
+        const calls = mockApi({ 'POST /api/mainnet/tools/delete_metric': (c) => ({ payload: { ok: true, result: { deleted: true, name: c.body.input.metric }, ms: 1 } }) });
+        await metricsCommand(['delete', 'm1']);
+        await metricsCommand(['rm', 'Supply']);
+        expect(calls.map((c) => c.body.input)).toEqual([{ metric: 'm1' }, { metric: 'Supply' }]);
     });
 });
 

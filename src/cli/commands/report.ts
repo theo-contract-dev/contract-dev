@@ -1,4 +1,4 @@
-import { parseFormulaCall, parseRead } from './eventMetric';
+import { parseFormulaCall } from './eventMetric';
 import { ALERT_TYPE_WORD, eachTriggerWord } from './_alertWords';
 import { parseFlags, flag, flagAll, requirePositional } from './_args';
 import { apiRequest, ApiRequestError, requireAuth, ResolvedAuth } from '../credentials';
@@ -9,10 +9,11 @@ import { resolveMetric, type TrackedMetric } from './metrics';
 import { chainFlag, resolveContract, workspaceContracts } from '../data';
 import type { WatchedAccount } from './watch';
 import { chainLabel, DASH, fmtLocalTime, fmtTime, shortAddr, table } from '../view';
+import { showHelp, unknownCommand } from './_help';
 
-// The flags this module takes are written once, in `notify help` (./notify): `report` is no longer a
-// command of its own (4.4.0, 2026-11-08), only what `notify` hands a report to.
-const HELP = `Reports are notifications: contract-dev notify help (contract-dev notify add report …).`;
+// The flags this module takes are written once, in `report help` (./reports) and, for the report that sends each
+// time something happens (an activity alert), in `alert help` (./alerts): this module is what those two hand to.
+const HELP = `A report is made and changed with contract-dev report: contract-dev report help (contract-dev report create …).`;
 
 /** A table a report sends: the table's id (a name on the way in) and the clauses each run asks it with. */
 export interface ReportTableSpec {
@@ -112,7 +113,6 @@ export interface ReportRunView {
 export interface ReportsPayload {
   reports: ReportView[];
   catalogue: Record<string, CatalogueEntry>;
-  templates: Record<ReportCadence, { name: string; rows: ReportRowSpec[] }>;
   quota: { plan: string; used: number; limit: number; columns: 'period' | 'full' };
 }
 
@@ -121,14 +121,17 @@ export interface ReportsPayload {
 const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 
 /** monday…sunday (or a prefix of three letters or more), or 1–7 → 1 = Monday … 7 = Sunday. */
-export function parseWeekday(raw: string): number {
+export function parseWeekday(raw: string, what = '--on'): number {
   const v = raw.trim().toLowerCase();
   const n = Number(v);
   if (Number.isInteger(n) && n >= 1 && n <= 7) return n;
   const i = WEEKDAYS.findIndex((d) => d === v || (v.length >= 3 && d.startsWith(v)));
   if (i >= 0) return i + 1;
-  throw new Error(`--on must be a weekday (monday…sunday) or 1–7 (got: ${raw})`);
+  throw new Error(`${what} must be a weekday (monday…sunday) or 1–7 (got: ${raw})`);
 }
+
+/** The weekday flag a person typed: --day, or --on as before 2026-11-07. */
+const weekdayFlag = (flags: ReturnType<typeof parseFlags>): string => (flag(flags, 'day') !== undefined ? '--day' : '--on');
 
 const weekdayName = (n: number | null | undefined): string => {
   const d = WEEKDAYS[(n ?? 1) - 1] ?? WEEKDAYS[0];
@@ -209,14 +212,14 @@ const at = (iso: string | null | undefined): number | null => (iso ? Date.parse(
 /** The tables a report create made on the way (inline --table), deleted again if the report is not saved. */
 export const MADE_TABLES: { id: string; store: 'live' | 'item' }[] = [];
 
-/** `"on tag:pools; each Swap; where usd(amount, token0()) > 10000"` as `table create`'s flags. */
+/** `"on group:pools; each Swap; where usd(amount, token0()) > 10000"` as `table create`'s flags. */
 export function tableClausesToArgs(text: string): string[] {
   const args: string[] = [];
   for (const clause of splitClauses(text)) {
     const m = /^([a-z-]+)(?:\s+(.*))?$/s.exec(clause);
     if (!m) throw new Error(`Unknown table clause "${clause}".`);
     const rest = (m[2] ?? '').trim();
-    if (!rest) throw new Error(`"${m[1]}" needs a value: on tag:pools; each Swap; where …; keep …; field …; days …; by …`);
+    if (!rest) throw new Error(`"${m[1]}" needs a value: on group:pools; each Swap; where …; keep …; field …; days …; by …`);
     if (m[1] === 'each' || m[1] === 'event') for (const e of rest.split(',').map((x) => x.trim()).filter(Boolean)) args.push(`--${m[1]}`, e);
     else args.push(`--${m[1]}`, rest.replace(/^"(.*)"$/s, '$1'));
   }
@@ -246,6 +249,8 @@ export async function tableSpecFromFlag(raw: string): Promise<ReportTableSpec> {
 export function parseTableFlag(raw: string): ReportTableSpec {
   const [head, ...parts] = raw.split('|').map((p) => p.trim());
   if (!head) throw new Error('--table names a table: --table "Swaps | sort {Amount} | top 5" (see `contract-dev table list`)');
+  // a group of users is not a table: its week has a flag of its own (2026-11-30)
+  if (/^users:/i.test(head)) throw new Error(`A group of users' week is --users ${head.replace(/^users:\s*/i, '') || '<Group>'}, not a --table.`);
   const spec: ReportTableSpec = { table: head };
   for (const part of parts) {
     const m = /^(\S+)\s*(.*)$/.exec(part);
@@ -286,8 +291,23 @@ export function parseTableFlag(raw: string): ReportTableSpec {
   return spec;
 }
 
+/**
+ * `--users <Group>` (repeatable, or Traders,LPs): a group of users' week under the report's lines: its new users and
+ * how many came back, which of its largest accounts are gone or at risk, who is new and large, where the holders'
+ * money is. The server keeps it among the report's tables, as `users:<Group>`.
+ */
+export function usersSpecsFromFlags(flags: ReturnType<typeof parseFlags>): ReportTableSpec[] {
+  const groups = flagAll(flags, 'users').flatMap((v) => {
+    if (v === 'true') throw new Error('--users names a group of users: --users Traders (contract-dev user list shows them).');
+    return v.split(',').map((g) => g.trim()).filter(Boolean);
+  });
+  return groups.map((g) => ({ table: `users:${g}` }));
+}
+
 /** A sent table in words: "Swaps · sort {Amount} · top 5 · last 1 day". */
 export function tableLabel(t: ReportTableSpec): string {
+  // a group of users' week (--users <Group>, kept as users:<Group>) is not a table with rows to cut
+  if (/^users:/i.test(t.table)) return `${t.name || t.table.replace(/^users:\s*/i, '')}, the group's week`;
   const parts = [t.label || t.name || t.table];
   if (t.sort) parts.push(`sort ${t.sort}${t.asc ? ' asc' : ''}`);
   parts.push(`top ${t.limit ?? 10}`);
@@ -298,24 +318,24 @@ export function tableLabel(t: ReportTableSpec): string {
   return parts.join(' · ');
 }
 
-/** The scope as the list shows it: Workspace · tag:pools · the contract's name, else its chain and address. */
+/** The scope as the list shows it: Workspace · group:pools · the contract's name, else its chain and address. */
 export function scopeLabel(scope: ReportScope, contracts: WatchedAccount[] = []): string {
   if (scope.kind === 'workspace') return 'Workspace';
-  if (scope.kind === 'tag') return `tag:${scope.tag}`;
+  if (scope.kind === 'tag') return `group:${scope.tag}`;
   const lower = scope.address.toLowerCase();
   const hit = contracts.find((c) => c.chainId === scope.chainId && c.address.toLowerCase() === lower);
   return hit?.name ?? `${chainLabel(scope.chainId)} ${shortAddr(scope.address)}`;
 }
 
-/** workspace · tag:<group> · contract:<ref> · a watched contract's address or name. */
+/** workspace · group:<group> · contract:<ref> · a watched contract's address or name. */
 export async function parseScope(auth: ResolvedAuth, raw: string | undefined, chainId?: number): Promise<ReportScope> {
-  if (raw === 'true') throw new Error('--scope needs a value: workspace, tag:<group>, or a contract');
+  if (raw === 'true') throw new Error('--scope needs a value: workspace, group:<group>, or a contract');
   const ref = (raw ?? '').trim();
   if (!ref || ref.toLowerCase() === 'workspace') return { kind: 'workspace' };
   const tag = /^(?:tag|group):(.*)$/i.exec(ref);
   if (tag) {
     const name = tag[1].trim();
-    if (!name) throw new Error('--scope tag: needs the group\'s name');
+    if (!name) throw new Error('--scope group: needs the group\'s name');
     return { kind: 'tag', tag: name };
   }
   const contract = await resolveContract(auth, ref.replace(/^contract:/i, ''), chainId);
@@ -335,13 +355,13 @@ export async function parseRow(auth: ResolvedAuth, rawRow: string, catalogue: Re
       else throw new Error(`--row ${rawRow}: after | only nocompare is understood; the windows a row prints are the report's --columns.`);
     }
   }
-  // a default line's own scope: --row "transactions@tag:pools", --row "volumeInUsd@steth" (a watched contract), @workspace
+  // a default line's own scope: --row "transactions@group:pools", --row "volumeInUsd@steth" (a watched contract), @workspace
   let scopeRaw: string | null = null;
   const at = raw.lastIndexOf('@');
   if (at > 0) {
     scopeRaw = raw.slice(at + 1).trim();
     raw = raw.slice(0, at);
-    if (!scopeRaw) throw new Error(`--row ${rawRow}: after @ name what the line covers: tag:<group>, a watched contract, or workspace.`);
+    if (!scopeRaw) throw new Error(`--row ${rawRow}: after @ name what the line covers: group:<group>, a watched contract, or workspace.`);
   }
   const i = raw.indexOf(':');
   const kindRaw = (i < 0 ? raw : raw.slice(0, i)).trim();
@@ -360,7 +380,7 @@ export const MADE_FOR_REPORT: string[] = [];
 async function parseRowBase(auth: ResolvedAuth, raw: string, kindRaw: string, param: string, catalogue: Record<string, CatalogueEntry>): Promise<ReportRowSpec> {
   // a metric by name or id, whichever kind (2026-11-07); or defined here for this report, off the Metrics page
   if (kindRaw.toLowerCase() === 'metric') {
-    if (!param) throw new Error('metric names a metric, or defines one for this report: --row metric:"Swap fees", --row "metric:Supply=on steth; call totalSupply()" (try: metric define help).');
+    if (!param) throw new Error('metric names a metric, or defines one for this report: --row metric:"Swap fees", --row "metric:Supply=on steth; call totalSupply()" (try: metric create help).');
     const inline = inlineDefinition(param);
     if (inline) {
       const made = await defineInline(inline.name, inline.clauses);
@@ -378,17 +398,17 @@ async function parseRowBase(auth: ResolvedAuth, raw: string, kindRaw: string, pa
     return { kind, params: { name: param } };
   }
   if (kind === 'customMetric') {
-    // an event or item metric (metric define / metric item), by its name or id
-    if (!param) throw new Error('customMetric names an event or item metric: --row customMetric:"Swap fees" (see `contract-dev metric events`)');
+    // an event or item metric (metric create / metric item), by its name or id
+    if (!param) throw new Error('customMetric names an event or item metric: --row customMetric:"Swap fees" (see `contract-dev metric`)');
     const { metrics } = await apiRequest<{ metrics: Array<{ id: string; name: string }> }>(auth, 'GET', '/api/mainnet/custom-metrics');
     const lower = param.toLowerCase();
     const hit = (metrics ?? []).find((m) => m.id === param) ?? (metrics ?? []).find((m) => m.name.toLowerCase() === lower);
-    if (!hit) throw new Error(`No event or item metric is called "${param}" (contract-dev metric events lists them).`);
+    if (!hit) throw new Error(`No event or item metric is called "${param}" (contract-dev metric lists them).`);
     return { kind, params: { id: hit.id } };
   }
   if (kind === 'formula') return formulaRow(param);
   if (entry.needs === 'id') {
-    if (!param) throw new Error(`${kind} names a tracked metric: --row ${kind}:<id or label> (see \`contract-dev metrics\`)`);
+    if (!param) throw new Error(`${kind} names a tracked metric: --row ${kind}:<id or label> (see \`contract-dev metric\`)`);
     const metric = await resolveMetric(auth, param);
     return { kind, params: { id: metric.id } };
   }
@@ -426,7 +446,7 @@ export function rowLabel(row: ReportRowSpec, catalogue: Record<string, Catalogue
   const base = row.label && row.label.trim() ? row.label.trim() : row.kind === 'metric' && ref ? (metricNames.get(ref) ?? ref) : row.kind === 'eventCount' && row.params?.name ? row.params.name : row.kind === 'trackedMetric' && row.params?.id ? (metricNames.get(row.params.id) ?? `Tracked metric ${row.params.id}`) : (catalogue[row.kind]?.label ?? row.kind);
   // a line on a group or one contract says so, as the table it sends does
   const s = row.scope;
-  return s && s.kind !== 'workspace' ? `${base} @ ${s.kind === 'tag' ? `tag:${s.tag}` : shortAddr(s.address)}` : base;
+  return s && s.kind !== 'workspace' ? `${base} @ ${s.kind === 'tag' ? `group:${s.tag}` : shortAddr(s.address)}` : base;
 }
 
 // The tracked metrics a report's rows name, by id — one read, and never a reason to fail.
@@ -446,7 +466,7 @@ async function metricNamesFor(auth: ResolvedAuth, rows: ReportRowSpec[]): Promis
 
 export async function loadReports(auth: ResolvedAuth): Promise<ReportsPayload> {
   const payload = await apiRequest<ReportsPayload>(auth, 'GET', '/api/mainnet/reports');
-  return { ...payload, reports: payload.reports ?? [], catalogue: payload.catalogue ?? {}, templates: payload.templates ?? ({} as ReportsPayload['templates']) };
+  return { ...payload, reports: payload.reports ?? [], catalogue: payload.catalogue ?? {} };
 }
 
 /**
@@ -469,7 +489,7 @@ export function matchReport(reports: ReportView[], ref: string): ReportView {
     pick(reports.filter((r) => word.test(r.name.toLowerCase()))) ??
     pick(reports.filter((r) => r.name.toLowerCase().includes(q)));
   if (hit) return hit;
-  throw new Error(`No report matches "${ref}" (run \`contract-dev notify --type report\` to list them).`);
+  throw new Error(`No report matches "${ref}" (run \`contract-dev report\` to list them).`);
 }
 
 export async function resolveReport(auth: ResolvedAuth, ref: string): Promise<{ report: ReportView; payload: ReportsPayload }> {
@@ -547,7 +567,7 @@ export async function reportCommand(args: string[] = []): Promise<unknown> {
   const [sub, ...rest] = args;
   // `report create help` (any subcommand) answers with the help, as every command does
   if (sub !== undefined && rest.some((a) => ['help', '-h', '--help'].includes(a))) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   switch (sub) {
@@ -576,12 +596,10 @@ export async function reportCommand(args: string[] = []): Promise<unknown> {
     case 'help':
     case '-h':
     case '--help':
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
-      console.error(`Unknown report subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('report', sub, ['list', 'show', 'create', 'update', 'run', 'pause', 'resume', 'delete']);
   }
 }
 
@@ -590,7 +608,7 @@ async function listReports(): Promise<ReportsPayload> {
   const payload = await loadReports(auth);
   const reports = payload.reports;
   if (!reports.length) {
-    console.log('No reports. Create one with `contract-dev notify add report --template daily --to <dest>`.');
+    console.log('No reports. Create one with `contract-dev report create "<name>" --row <line>… --columns 24h --to <dest>` (try: report help).');
     return payload;
   }
   const contracts = reports.some((r) => r.scope.kind === 'contract') ? await workspaceContracts(auth).catch(() => [] as WatchedAccount[]) : [];
@@ -609,7 +627,7 @@ async function listReports(): Promise<ReportsPayload> {
 
 async function showReport(args: string[]): Promise<{ report: ReportView; runs: ReportRunView[] }> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'report (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'report (name or id)');
   const auth = requireAuth();
   const { report: found, payload } = await resolveReport(auth, ref);
   const [{ report, runs }, contracts, metricNames] = await Promise.all([
@@ -671,47 +689,45 @@ function shapeFlags(flags: ReturnType<typeof parseFlags>): { everyMinutes?: numb
   return out;
 }
 
-// A create body from the flags, the way the app's drawer builds one: a template
-// gives the name, cadence and rows; --row replaces the rows; --on makes it weekly; --every
-// makes it an interval report.
-async function buildDraft(auth: ResolvedAuth, flags: ReturnType<typeof parseFlags>, payload: ReportsPayload, mode: 'create' | 'preview'): Promise<Draft> {
-  const templateRaw = flag(flags, 'template');
-  let templateKey: 'daily' | 'weekly' | null = null;
-  if (templateRaw !== undefined) {
-    const key = templateRaw.trim().toLowerCase();
-    if (key !== 'daily' && key !== 'weekly') throw new Error(`--template must be daily or weekly (got: ${templateRaw})`);
-    templateKey = key;
-  }
-  const template = templateKey ? payload.templates[templateKey] : null;
-  if (templateKey && !template) throw new Error(`The server has no ${templateKey} template — pass --name and --row instead.`);
+/**
+ * NO TEMPLATES (6.0.0, 2026-11-30). `--template daily|weekly` gave a report a fixed list of generic lines (active
+ * wallets, transactions, reverted share, volume in and out). A report now has only the lines it is given: nobody
+ * chose those, and the generic volume (tokens moved at today's prices) is not a protocol's own. The flag is refused
+ * with what to write instead.
+ */
+const NO_TEMPLATE =
+  '--template is gone: a report has only the lines you name. Name it and give each line with --row (--row metric:"<name>" for a metric of the workspace, --row newWallets, --row eventCount:<Event>) or --table "<table> | sort <col> | top <n>" (--users <Group> for a group of users\' week), with --columns 24h for the windows. Daily unless --day <weekday> makes it weekly.';
+
+// A create body from the flags: the name, the lines (--row) and the tables (--table) it is given, daily unless
+// --day makes it weekly or --every makes it an interval report.
+async function buildDraft(auth: ResolvedAuth, flags: ReturnType<typeof parseFlags>, payload: ReportsPayload): Promise<Draft> {
+  if (flag(flags, 'template') !== undefined) throw new Error(NO_TEMPLATE);
 
   const shape = shapeFlags(flags);
   // --day since 2026-11-07 (--on means what a thing is on, everywhere else); --on <weekday> still taken here
   const onRaw = flag(flags, 'day') ?? flag(flags, 'on');
-  const cadence: ReportCadence = shape.everyMinutes !== undefined ? 'interval' : (templateKey ?? (onRaw !== undefined ? 'weekly' : 'daily'));
-  if (cadence === 'interval' && templateKey) throw new Error('--every makes an interval report; a template is daily or weekly. Pass --row instead.');
-  if (onRaw !== undefined && cadence !== 'weekly') throw new Error('--on is for a weekly report (--template weekly)');
-  const weekday = cadence === 'weekly' ? (onRaw !== undefined ? parseWeekday(onRaw) : 1) : undefined;
+  const cadence: ReportCadence = shape.everyMinutes !== undefined ? 'interval' : onRaw !== undefined ? 'weekly' : 'daily';
+  if (onRaw !== undefined && cadence !== 'weekly') throw new Error('--day is for a weekly report; --every sends on an interval instead. Pass one of them.');
+  const weekday = cadence === 'weekly' ? (onRaw !== undefined ? parseWeekday(onRaw, weekdayFlag(flags)) : 1) : undefined;
   const hour = cadence === 'interval' ? 0 : parseHour(flag(flags, 'at'));
   const timezone = cadence === 'interval' ? 'UTC' : parseTimeZone(flag(flags, 'tz'));
 
   const nameRaw = flag(flags, 'name');
   if (nameRaw === 'true') throw new Error('--name needs a value');
-  const name = (nameRaw ?? '').trim() || template?.name;
-  if (!name && mode === 'create') throw new Error('Name the report with --name, or start from --template daily|weekly.');
+  const name = (nameRaw ?? '').trim() || undefined;
+  if (!name) throw new Error('Missing the report\'s name: contract-dev report create "<name>" --row … (or --name "<name>").');
 
   const scope = await parseScope(auth, flag(flags, 'scope'), chainFlag(flags));
   const rowRefs = flagAll(flags, 'row');
   const rows: ReportRowSpec[] = [];
   for (const ref of rowRefs) rows.push(await parseRow(auth, ref, payload.catalogue));
-  if (!rows.length) rows.push(...(template?.rows ?? []));
-  // --add-row keeps the template's (or --row's) rows and appends: the daily template plus a protocol's own number
+  // --add-row appends to --row's lines (on a create the two are the same)
   for (const ref of flagAll(flags, 'add-row')) rows.push(await parseRow(auth, ref, payload.catalogue));
-  const tables = await Promise.all(flagAll(flags, 'table').filter((t) => t !== 'true').map(tableSpecFromFlag));
-  if (tables.length > 3) throw new Error('A report sends at most 3 tables.');
-  if (!rows.length && !tables.length) throw new Error('Pick rows with --row <kind>[:<param>], tables with --table "<table> | sort <col> | top <n>", or start from --template daily|weekly.');
+  const tables = [...(await Promise.all(flagAll(flags, 'table').filter((t) => t !== 'true').map(tableSpecFromFlag))), ...usersSpecsFromFlags(flags)];
+  if (tables.length > 3) throw new Error('A report sends at most 3 tables and groups of users together.');
+  if (!rows.length && !tables.length) throw new Error('A report has only the lines you name: --row <line> for each figure (--row metric:"<name>", --row newWallets, --row eventCount:<Event>; report help lists them), --table "<table> | sort <col> | top <n>" for rows of a table, --users <Group> for a group of users\' week.');
   // a report prints only what was asked for (2026-11-07, Theo): its columns are named here, never filled in
-  if (rows.length && !shape.columns?.length && mode === 'create') throw new Error('Say which columns the table prints: --columns 24h for the day, --columns 24h,7d,30d for the day, the week and the month.');
+  if (rows.length && !shape.columns?.length) throw new Error('Missing --columns (which columns the table prints): --columns 24h for the day, --columns 24h,7d,30d for the day, the week and the month.');
 
   const shaped = Object.fromEntries(Object.entries(shape).filter(([, v]) => v !== undefined && v !== null)) as Pick<Draft, 'everyMinutes' | 'columns' | 'compare' | 'onlyWhen'>;
   return { ...(name ? { name } : {}), scope, cadence, ...(weekday !== undefined ? { weekday } : {}), hour, timezone, ...shaped, rows, ...(tables.length ? { tables } : {}) };
@@ -724,81 +740,8 @@ const toRefs = (flags: ReturnType<typeof parseFlags>): string[] =>
     .map((v) => v.trim())
     .filter(Boolean);
 
-// no --on-monitor since 2026-11-07: each alert has its own destinations, so an alert on an alert sent the same thing twice
-const ON_FLAGS: Record<string, string> = { 'on-event': 'event', 'on-value': 'value', 'on-row': 'row', 'on-member': 'member' };
-
 /** Function-call alerts are off for now (2026-11-08): calls are not collected; an event the method emits is. */
 export const NO_CALLS = 'Alerts on a function call are not available: calls are not collected. Follow the event the method emits instead: --each <Event>.';
-
-/** `--each`, or one of the `--on-*` triggers, asks for an each-time report. */
-export const isEach = (flags: ReturnType<typeof parseFlags>): boolean => flag(flags, 'each') !== undefined || Object.keys(ON_FLAGS).some((k) => flag(flags, k) !== undefined);
-
-/** Digests are gone (2026-11-08): an alert on something happening sends once per block. */
-const NO_DIGEST = 'An alert on something happening sends once per block, every match in the block in one message: it takes no --digest. Figures every so often are a report: `contract-dev notify add report --every 1h`.';
-
-type EachParts = { metric?: string; trigger?: Record<string, unknown>; when?: string; message: string };
-
-/** An each-time report's parts: what it listens for (--each --metric, or one --on-*), --when and --message. */
-function eachParts(flags: ReturnType<typeof parseFlags>): EachParts {
-  const get = (k: string) => {
-    const v = flag(flags, k);
-    return v === undefined || v === 'true' ? '' : v.trim();
-  };
-  if (flag(flags, 'on-call') !== undefined) throw new Error(NO_CALLS);
-  const ons = Object.keys(ON_FLAGS).filter((k) => flag(flags, k) !== undefined);
-  if (ons.length > 1) throw new Error(`Pass one trigger, not ${ons.map((k) => `--${k}`).join(' and ')}.`);
-  const message = get('message');
-  // `--when true` (and a bare `--when`) is the condition every record meets, which the server takes as the word true
-  const when = flag(flags, 'when') === 'true' ? 'true' : get('when');
-  if (flag(flags, 'digest') !== undefined) throw new Error(NO_DIGEST);
-  const out: EachParts = { message, ...(when ? { when } : {}) };
-  if (ons.length === 1) {
-    const kind = ON_FLAGS[ons[0]];
-    const raw = get(ons[0]);
-    if (!raw) throw new Error(`--${ons[0]} needs ${kind === 'event' ? 'the event (Swap, or its signature)' : kind === 'call' ? 'the method (transfer(address,uint256), or a 0x selector)' : kind === 'value' ? 'the tracked value (its label or id)' : kind === 'row' ? 'the table (its name)[:opened|finished|both]' : kind === 'member' ? 'the group[:joined|left|both]' : 'a monitor or any[:fired|recovered|both]'}.`);
-    const trigger: Record<string, unknown> = { kind };
-    if (kind === 'event') {
-      trigger.event = raw;
-      const value = get('value');
-      if (value) trigger.value = value;
-      // views on the emitting contract the value may use, the way `metric define --read` takes them (2026-11-07)
-      const reads = flagAll(flags, 'read').map((r) => parseRead(r, new Set()));
-      if (reads.length > 0) trigger.reads = reads;
-      const where = get('where');
-      if (where) trigger.where = where;
-    } else if (kind === 'call') trigger.method = raw;
-    else if (kind === 'value') trigger.metric = raw;
-    else {
-      // "<subject>:<on>": the last colon word, when it is one of the kind's words
-      const m = /^(.*?)(?::(opened|finished|joined|left|fired|recovered|both))?$/i.exec(raw)!;
-      trigger[kind === 'row' ? 'table' : kind === 'member' ? 'group' : 'monitor'] = m[1].trim();
-      if (m[2]) trigger.on = m[2].toLowerCase();
-    }
-    if (!message) throw new Error(`--${ons[0]} needs --message: what each message says.`);
-    out.trigger = trigger;
-    return out;
-  }
-  const parts = { metric: get('metric'), when, message };
-  const missing = Object.entries(parts).filter(([, v]) => !v).map(([k]) => `--${k}`);
-  if (missing.length) throw new Error(`--each needs ${missing.join(', ')}: the event metric it follows, which records send (--when "value >= 10000") and what each message says.`);
-  out.metric = parts.metric;
-  return out;
-}
-
-async function createEachReport(auth: ResolvedAuth, flags: ReturnType<typeof parseFlags>, refs: string[]): Promise<ReportView> {
-  const parts = eachParts(flags);
-  const nameRaw = flag(flags, 'name');
-  const subject = parts.metric ?? parts.trigger?.event ?? parts.trigger?.method ?? parts.trigger?.metric ?? parts.trigger?.table ?? parts.trigger?.group ?? parts.trigger?.monitor ?? 'any monitor';
-  const name = nameRaw && nameRaw !== 'true' ? nameRaw.trim() : `Each time: ${subject}`;
-  const channelIds = refs.length ? resolveChannelIds(await listChannels(auth), refs) : [];
-  const scope = flag(flags, 'scope') !== undefined ? { scope: await parseScope(auth, flag(flags, 'scope'), chainFlag(flags)) } : {};
-  const { report } = await apiRequest<{ report: ReportView }>(auth, 'POST', '/api/mainnet/reports', { name, cadence: 'each', ...parts, ...scope, channelIds });
-  console.log(`Created alert "${report.name}" (${report.id}).`);
-  for (const line of settingsLines(report, {})) console.log(line);
-  console.log('It sends on every new match from now; the history never sends.');
-  if (!channelIds.length) console.log("No destination yet: each message shows on the alert's page in the app until one is linked.");
-  return report;
-}
 
 async function createReport(args: string[]): Promise<ReportView> {
   const flags = parseFlags(args);
@@ -806,9 +749,8 @@ async function createReport(args: string[]): Promise<ReportView> {
 
   if (flag(flags, 'on-call') !== undefined) throw new Error(NO_CALLS);
   const auth = requireAuth();
-  if (isEach(flags)) return createEachReport(auth, flags, refs);
   const payload = await loadReports(auth);
-  const draft = await buildDraft(auth, flags, payload, 'create');
+  const draft = await buildDraft(auth, flags, payload);
   // A report needs no destination to exist: it runs on schedule and its table shows on its page.
   const channelIds = refs.length ? resolveChannelIds(await listChannels(auth), refs) : [];
 
@@ -825,7 +767,7 @@ async function createReport(args: string[]): Promise<ReportView> {
 
 async function runReport(args: string[]): Promise<ReportRunView> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'report (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'report (name or id)');
   const auth = requireAuth();
   const { report } = await resolveReport(auth, ref);
   let run: ReportRunView;
@@ -851,10 +793,9 @@ async function runReport(args: string[]): Promise<ReportRunView> {
 /** `report update <ref> …`: the parts that change, as a PATCH; rows replaced whole with --row, grown with --add-row, pruned with --remove-row. */
 async function updateReport(args: string[]): Promise<ReportView> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'report (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'report (name or id)');
   const auth = requireAuth();
   const { report: existing, payload } = await resolveReport(auth, ref);
-  if (existing.each) return await updateEachReport(auth, existing, flags, payload);
   const body: Record<string, unknown> = { ...shapeFlags(flags) };
   const nameRaw = flag(flags, 'name');
   if (nameRaw !== undefined) {
@@ -866,7 +807,7 @@ async function updateReport(args: string[]): Promise<ReportView> {
   const onRaw = flag(flags, 'day') ?? flag(flags, 'on');
   if (onRaw !== undefined) {
     body.cadence = 'weekly';
-    body.weekday = parseWeekday(onRaw);
+    body.weekday = parseWeekday(onRaw, weekdayFlag(flags));
   }
   if (flag(flags, 'at') !== undefined) body.hour = parseHour(flag(flags, 'at'));
   if (flag(flags, 'tz') !== undefined) body.timezone = parseTimeZone(flag(flags, 'tz'));
@@ -889,12 +830,14 @@ async function updateReport(args: string[]): Promise<ReportView> {
     body.rows = [...kept, ...added.filter((a) => !kept.some((k) => k.kind === a.kind && (k.params?.id ?? null) === (a.params?.id ?? null) && (k.params?.name ?? null) === (a.params?.name ?? null)))];
   }
   const tableRefs = flagAll(flags, 'table').filter((t) => t !== 'true');
-  if (tableRefs.length && flag(flags, 'no-tables') !== undefined) throw new Error('Pass --table (the new list) or --no-tables, not both.');
-  if (tableRefs.length) body.tables = await Promise.all(tableRefs.map(tableSpecFromFlag));
+  const userSpecs = usersSpecsFromFlags(flags);
+  if ((tableRefs.length || userSpecs.length) && flag(flags, 'no-tables') !== undefined) throw new Error('Pass --table and --users (the new list) or --no-tables, not both.');
+  // the tables and the groups of users are one list on the server: either flag replaces it whole
+  if (tableRefs.length || userSpecs.length) body.tables = [...(await Promise.all(tableRefs.map(tableSpecFromFlag))), ...userSpecs];
   if (flag(flags, 'no-tables') !== undefined) body.tables = [];
   const refs = toRefs(flags);
   if (refs.length) body.channelIds = resolveChannelIds(await listChannels(auth), refs);
-  if (Object.keys(body).length === 0) throw new Error('Nothing to change: pass --name, --row/--add-row/--remove-row, --table/--no-tables, --every, --columns, --snapshot/--compare, --only-when/--always, --at, --on, --tz, --scope or --to.');
+  if (Object.keys(body).length === 0) throw new Error('Nothing to change: pass --name, --row/--add-row/--remove-row, --table/--users/--no-tables, --every, --columns, --snapshot/--compare, --only-when/--always, --at, --day, --tz, --scope or --to.');
   const { report } = await apiRequest<{ report: ReportView }>(auth, 'PATCH', `/api/mainnet/reports/${existing.id}`, body);
   const metricNames = await metricNamesFor(auth, report.rows);
   const contracts = report.scope.kind === 'contract' ? await workspaceContracts(auth).catch(() => [] as WatchedAccount[]) : [];
@@ -903,46 +846,9 @@ async function updateReport(args: string[]): Promise<ReportView> {
   return report;
 }
 
-/** An update to an each-time report: --when, --message, --on, --name, --to; --no-digest takes an older digest off. */
-async function updateEachReport(auth: ResolvedAuth, existing: ReportView, flags: ReturnType<typeof parseFlags>, payload: ReportsPayload): Promise<ReportView> {
-  const body: Record<string, unknown> = {};
-  const get = (k: string) => {
-    const v = flag(flags, k);
-    return v === undefined ? undefined : v === 'true' ? '' : v.trim();
-  };
-  for (const k of ['row', 'add-row', 'remove-row', 'table', 'no-tables', 'every', 'columns', 'window', 'snapshot', 'compare', 'only-when', 'always', 'at', 'tz', 'scope'])
-    if (flag(flags, k) !== undefined) throw new Error(`"${existing.name}" sends each time something happens; --${k} is for a scheduled report. Change --when, --message, --on, --name or --to.`);
-  const name = get('name');
-  if (name !== undefined) {
-    if (!name) throw new Error('--name needs a value');
-    body.name = name;
-  }
-  const when = get('when');
-  if (when !== undefined) body.when = when;
-  const message = get('message');
-  if (message !== undefined) {
-    if (!message) throw new Error('--message needs a value');
-    body.message = message;
-  }
-  if (flag(flags, 'digest') !== undefined) throw new Error(NO_DIGEST);
-  // a report made before 2026-11-08 may still hold its matches for a digest: this takes it off
-  if (flag(flags, 'no-digest') !== undefined) body.digestMinutes = null;
-  const on = get('on');
-  if (on !== undefined) body.on = on;
-  const metric = get('metric');
-  if (metric !== undefined) body.metric = metric;
-  const refs = toRefs(flags);
-  if (refs.length) body.channelIds = resolveChannelIds(await listChannels(auth), refs);
-  if (Object.keys(body).length === 0) throw new Error('Nothing to change: pass --when, --message, --on, --name or --to.');
-  const { report } = await apiRequest<{ report: ReportView }>(auth, 'PATCH', `/api/mainnet/reports/${existing.id}`, body);
-  console.log(`Updated report "${report.name}" (${report.id}).`);
-  for (const line of settingsLines(report, payload.catalogue)) console.log(line);
-  return report;
-}
-
 async function patchReport(args: string[], action: 'pause' | 'resume'): Promise<ReportView> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'report (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'report (name or id)');
   const auth = requireAuth();
   const { report: existing } = await resolveReport(auth, ref);
   const { report } = await apiRequest<{ report: ReportView }>(auth, 'PATCH', `/api/mainnet/reports/${existing.id}`, { enabled: action === 'resume' });
@@ -953,7 +859,7 @@ async function patchReport(args: string[], action: 'pause' | 'resume'): Promise<
 
 async function deleteReport(args: string[]): Promise<{ ok: true; id: string }> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'report (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'report (name or id)');
   const auth = requireAuth();
   const { report: existing } = await resolveReport(auth, ref);
   await apiRequest(auth, 'DELETE', `/api/mainnet/reports/${existing.id}`);
@@ -968,7 +874,7 @@ async function deleteReport(args: string[]): Promise<{ ok: true; id: string }> {
  * rows were read, the server refusing the save).
  */
 async function createReportOwning(args: string[]): Promise<unknown> {
-  if (args.some((x) => x === '--on-monitor' || x.startsWith('--on-monitor='))) throw new Error('--on-monitor is gone: an alert on another alert only sent the same thing twice. Give each alert the destination instead (notify set <alert> --to <dest>).');
+  if (args.some((x) => x === '--on-monitor' || x.startsWith('--on-monitor='))) throw new Error('--on-monitor is gone: an alert on another alert only sent the same thing twice. Give each alert the destination instead (alert update <alert> --to <dest>).');
   MADE_FOR_REPORT.splice(0);
   MADE_TABLES.splice(0);
   try {

@@ -11,7 +11,7 @@ import { chainLabel } from './view';
 export const RANGES = ['24h', '7d', '30d', '90d'] as const;
 export type Range = (typeof RANGES)[number];
 
-export function parseRange<T extends string>(flags: ParsedFlags, allowed: readonly T[], fallback: T, help = 'notify'): T {
+export function parseRange<T extends string>(flags: ParsedFlags, allowed: readonly T[], fallback: T, help = 'alert'): T {
   // --last <window> (5.0.0), one of the windows the route serves, never rounded; --range is refused with it
   if (flag(flags, 'range') !== undefined) throw new Error(`--range is gone: say --last <window>, one of ${allowed.join(', ')} (contract-dev ${help} help).`);
   const raw = lastFlag(flags);
@@ -110,10 +110,12 @@ export function matchContract(contracts: WatchedAccount[], ref: string, chainId?
     pick(named.filter((c) => word.test(c.name!.toLowerCase())), `"${ref}"`) ??
     pick(named.filter((c) => c.name!.toLowerCase().includes(q)), `"${ref}"`);
   if (hit) return hit;
-  throw new Error(`No watched contract is called "${ref}". \`contract-dev contracts\` lists them.`);
+  throw new Error(`No watched contract is called "${ref}". \`contract-dev contract\` lists them.`);
 }
 
-export async function resolveContract(auth: ResolvedAuth, ref: string, chainId?: number): Promise<WatchedAccount> {
+export async function resolveContract(auth: ResolvedAuth, ref: string | undefined, chainId?: number): Promise<WatchedAccount> {
+  // a flag with no contract before it (`holders --limit 5`) is said plainly, not left to fail on a missing word
+  if (typeof ref !== 'string' || !ref.trim()) throw new Error("Missing the contract: an address or a watched contract's name (`contract-dev contract` lists them).");
   return matchContract(await workspaceContracts(auth), ref, chainId);
 }
 

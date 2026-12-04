@@ -20,8 +20,8 @@ describe('--workspace', () => {
             'GET /api/mainnet/accounts': accounts,
             'POST /api/mainnet/tools/list_metrics': () => ({ payload: { ok: true, result: { metrics: [] }, ms: 1 } }),
         });
-        await cli(['watch', 'list', '--workspace', 'benqi']);
-        await cli(['--workspace=benqi', 'metrics']);
+        await cli(['contract', '--workspace', 'benqi']);
+        await cli(['--workspace=benqi', 'metric']);
         expect(calls.map((c) => c.workspace)).toEqual(['benqi', 'benqi']);
         expect(calls.map((c) => c.path.split('?')[0])).toEqual(['/api/mainnet/accounts', '/api/mainnet/tools/list_metrics']);
     });
@@ -29,23 +29,23 @@ describe('--workspace', () => {
     it('reads CONTRACT_DEV_WORKSPACE, and the flag wins over it', async () => {
         process.env.CONTRACT_DEV_WORKSPACE = 'from-env';
         const calls = mockApi({ 'GET /api/mainnet/accounts': accounts });
-        await cli(['watch', 'list']);
-        await cli(['watch', 'list', '--workspace', 'from-flag']);
+        await cli(['contract']);
+        await cli(['contract', '--workspace', 'from-flag']);
         expect(calls.map((c) => c.workspace)).toEqual(['from-env', 'from-flag']);
     });
 
     it('sends no workspace when none is named', async () => {
         const calls = mockApi({ 'GET /api/mainnet/accounts': accounts });
-        await cli(['watch', 'list']);
+        await cli(['contract']);
         expect(calls[0].workspace).toBeUndefined();
     });
 
     it('says which workspace was refused when the server rejects the key for it', async () => {
         mockApi({ 'GET /api/mainnet/accounts': () => ({ status: 401, payload: { error: 'Unauthorized' } }) });
-        await expect(cli(['watch', 'list', '--workspace', 'someone-elses'])).rejects.toThrow(/cannot act on workspace "someone-elses"/);
+        await expect(cli(['contract', '--workspace', 'someone-elses'])).rejects.toThrow(/cannot act on workspace "someone-elses"/);
     });
 
     it('--workspace needs a value', () => {
-        expect(() => extractTargetFlags(['watch', 'list', '--workspace'])).toThrow(/--workspace requires a value/);
+        expect(() => extractTargetFlags(['contracts', '--workspace'])).toThrow(/--workspace requires a value/);
     });
 });

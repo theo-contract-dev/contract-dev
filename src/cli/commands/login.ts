@@ -11,6 +11,7 @@ import {
   resolveAuth,
   saveCredentials,
 } from '../credentials';
+import { showHelp } from './_help';
 
 const HELP = `contract-dev login — connect the CLI to your contract.dev account
 
@@ -26,7 +27,7 @@ workspace that is active in the app at that moment. To act on another workspace,
 make it the active one in the app and log in again (\`contract-dev workspace use\`).
 
 At the end it offers to install the agent skill, so Claude Code, Codex, Cursor and other
-coding agents can use the CLI for you (\`contract-dev skills install\` does the same later).
+coding agents can use the CLI for you (\`contract-dev skill install\` does the same later).
 `;
 
 interface DeviceStart {
@@ -72,17 +73,17 @@ export interface PlanPayload {
   trackedValues?: Allowance;
 }
 
-/** The plan in one line: Free · 7 days of history · contracts and wallets 11/25 · monitors 29/50 · reports 3/3 · tables 0/2. */
+/** The plan in one line: Free · 7 days of history · contracts and wallets 11/25 · alerts 29/50 · reports 3/3 · tables 0/2. */
 export function planLine(p: PlanPayload): string {
   const of = (a: Allowance | undefined, what: string): string | null => (a ? `${what} ${a.used.toLocaleString('en-US')}${a.limit < 0 ? '' : `/${a.limit.toLocaleString('en-US')}`}` : null);
   const parts = [
     `${p.label}${p.trialEndsAt ? ` (trial until ${p.trialEndsAt.slice(0, 10)})` : ''}`,
     p.historyDays != null ? `${p.historyDays.toLocaleString('en-US')} ${p.historyDays === 1 ? 'day' : 'days'} of history` : null,
     of(p.watchedAccounts, 'contracts and wallets'),
-    of(p.monitors, 'monitors'),
+    of(p.monitors, 'alerts'),
     of(p.reports, 'reports'),
     of(p.tables, 'tables'),
-    of(p.trackedValues, 'tracked values'),
+    of(p.trackedValues, 'state metrics'),
   ];
   return parts.filter((x): x is string => !!x).join(' · ');
 }
@@ -91,7 +92,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function loginCommand(args: string[]): Promise<void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -168,7 +169,7 @@ export async function loginCommand(args: string[]): Promise<void> {
       try {
         await offerSkillAfterLogin({ ...skill, interactive });
       } catch (err) {
-        console.log(`Could not install the agent skill (${err instanceof Error ? err.message : String(err)}). Try: contract-dev skills install`);
+        console.log(`Could not install the agent skill (${err instanceof Error ? err.message : String(err)}). Try: contract-dev skill install`);
       }
       return;
     }
@@ -179,7 +180,7 @@ export async function loginCommand(args: string[]): Promise<void> {
 
 export async function whoamiCommand(args: string[] = []): Promise<WhoamiPayload | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const auth = resolveAuth();
@@ -200,7 +201,7 @@ export async function whoamiCommand(args: string[] = []): Promise<WhoamiPayload 
 // credentials are left alone (they may be a CI key shared beyond this shell).
 export async function logoutCommand(args: string[] = []): Promise<{ removed: boolean; revoked: boolean } | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const stored = loadCredentials();

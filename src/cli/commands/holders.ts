@@ -2,6 +2,7 @@ import { parseFlags } from './_args';
 import { requireAuth, apiRequest } from '../credentials';
 import { chainFlag, limitFlag, resolveContract } from '../data';
 import { DASH, chainLabel, fmtCompact, fmtInt, fmtUsd, nameOr, shortAddr, table } from '../view';
+import { showHelp } from './_help';
 
 // `holders`: a token's holders. It lived beside `tvl` until holdings and TVL were removed
 // (2026-10-22); the holder counts come from their own route, which stays.
@@ -32,7 +33,7 @@ const help = (args: string[]) => !args.length || ['help', '-h', '--help'].includ
 
 export async function holdersCommand(args: string[]): Promise<HoldersPayload | void> {
   if (help(args)) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);

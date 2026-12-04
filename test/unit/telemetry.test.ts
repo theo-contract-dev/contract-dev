@@ -18,11 +18,11 @@ describe('command telemetry', () => {
     });
 
     it('takes secrets out of the argv and quotes arguments with spaces', () => {
-        expect(redactArgv(['channels', 'add', 'telegram', '--token', '123456:ABCDEFghijklmnopqrstuvwxyz', '--name', 'Ops room'])).toBe(
-            'channels add telegram --token ••• --name "Ops room"',
+        expect(redactArgv(['channel', 'add', 'telegram', '--token', '123456:ABCDEFghijklmnopqrstuvwxyz', '--name', 'Ops room'])).toBe(
+            'channel add telegram --token ••• --name "Ops room"',
         );
         expect(redactArgv(['x', '--api-key=abcdef', '0123456789abcdef0123456789abcdef0123456789abcdef'])).toBe('x --api-key=••• •••');
-        expect(redactArgv(['channels', 'add', 'webhook', 'https://hooks.slack.com/services/T0/B0/xyz'])).toBe('channels add webhook •••');
+        expect(redactArgv(['channel', 'add', 'webhook', 'https://hooks.slack.com/services/T0/B0/xyz'])).toBe('channel add webhook •••');
     });
 
     it('reports a failure, a command that asked the server, and nothing else', () => {

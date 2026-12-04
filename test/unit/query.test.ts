@@ -21,7 +21,7 @@ describe('query', () => {
                     totals: { headroom: -1735063.28 },
                 }),
         });
-        await run(['query', 'contracts', '--on', 'tag:Wildcat markets', '--show', 'headroom={Held} - {Required}', '--where', 'headroom < 0', '--sort', 'headroom', '--asc', '--total', 'Supplied,headroom', '--limit', '2', '--chain', '1', '--kind', 'token']);
+        await run(['query', 'contracts', '--on', 'group:Wildcat markets', '--show', 'headroom={Held} - {Required}', '--where', 'headroom < 0', '--sort', 'headroom', '--asc', '--total', 'Supplied,headroom', '--limit', '2', '--chain', '1', '--kind', 'token']);
         expect(calls.map((c) => [c.path, c.body.input])).toEqual([
             [
                 '/api/mainnet/tools/query_contracts',
@@ -36,13 +36,13 @@ describe('query', () => {
 
     it('a table or a metric is named by its positional words; measures fold with --by', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/query_data': () => ok({ dataset: 'table', data: { name: 'Withdrawal rounds', kind: 'table' }, columns: [], rows: [], matched: 0, returned: 0, more: 0, among: 'all' }),
+            'POST /api/mainnet/tools/query_table': () => ok({ dataset: 'table', data: { name: 'Withdrawal rounds', kind: 'table' }, columns: [], rows: [], matched: 0, returned: 0, more: 0, among: 'all' }),
             'POST /api/mainnet/tools/query_metric': () => ok({ dataset: 'metric', columns: [], rows: [{ day: '2026-10-17', value: 12.5, rows: 3 }], matched: 1, returned: 1, more: 0, grouped: { by: ['day'], measure: 'sum({value})' } }),
         });
         await run(['query', 'table', 'Withdrawal', 'rounds', '--among', 'all', '--where', '{Stage} == "Paying"']);
         await run(['query', 'metric', 'Deposits', '--last', '30d', '--by', 'day', '--sum', '{value}']);
         expect(calls.map((c) => c.body.input)).toEqual([
-            { where: '{Stage} == "Paying"', data: 'Withdrawal rounds', among: 'all' },
+            { where: '{Stage} == "Paying"', table: 'Withdrawal rounds', among: 'all' },
             { by: ['day'], measure: { fn: 'sum', expr: '{value}' }, metric: 'Deposits', days: 30 },
         ]);
         expect(printed().join('\n')).toMatch(/1 group by day · sum\(\{value\}\)/);
@@ -50,10 +50,10 @@ describe('query', () => {
 
     it('refuses what the server would: an unknown dataset, a measure with no --by, a --show with no name', async () => {
         mockApi({});
-        await expect(run(['query', 'pools'])).rejects.toThrow(/Say which rows/);
-        await expect(run(['query', 'monitors', '--count'])).rejects.toThrow(/say --by/);
-        await expect(run(['query', 'monitors', '--show', '{Held} - 1'])).rejects.toThrow(/name=expression/);
-        await expect(run(['query', 'table'])).rejects.toThrow(/Name the table/);
+        await expect(run(['query', 'pools'])).rejects.toThrow(/Missing the rows to query/);
+        await expect(run(['query', 'contracts', '--count'])).rejects.toThrow(/say --by/);
+        await expect(run(['query', 'contracts', '--show', '{Held} - 1'])).rejects.toThrow(/name=expression/);
+        await expect(run(['query', 'table'])).rejects.toThrow(/Missing the table/);
     });
 
     it('help after the dataset is the help, never a metric or table called "help"', async () => {
@@ -125,7 +125,7 @@ describe('unwatch several', () => {
         // several at once go with confirmMany: the person named them all, so the tool's "more than 25" check is answered up front
         expect(calls.map((c) => c.body.input)).toEqual([{ contracts: ['Curve 3pool', 'Nope'], chainId: 1, confirmMany: true }]);
         const out = printed().join('\n');
-        expect(out).toMatch(/Stopped watching Curve 3pool .*removed 2 monitors and 1 tracked value/);
+        expect(out).toMatch(/Stopped watching Curve 3pool .*removed 2 alerts and 1 state metric/);
         expect(out).toMatch(/Nope: No watched contract/);
     });
 });
@@ -134,7 +134,7 @@ describe('query contracts --read', () => {
     useEnvAuth();
     it('a view with its token is a call read, an expression is an expr read, and they keep their order', async () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/query_contracts': () => ok({ dataset: 'contracts', columns: [], rows: [], matched: 0, returned: 0, more: 0 }) });
-        await run(['query', 'contracts', '--on', 'tag:Wildcat markets', '--read', 'cov=coverageLiquidity() in asset()', '--read', 'held=totalAssets() in asset() as amount', '--read', 'gap=held - cov', '--sort', 'gap', '--asc']);
+        await run(['query', 'contracts', '--on', 'group:Wildcat markets', '--read', 'cov=coverageLiquidity() in asset()', '--read', 'held=totalAssets() in asset() as amount', '--read', 'gap=held - cov', '--sort', 'gap', '--asc']);
         expect(calls[0].body.input).toEqual({
             sort: 'gap',
             asc: true,
@@ -161,7 +161,7 @@ describe('query contracts --read', () => {
                     readAt: { sp7: { at: '2026-10-12T14:02:00Z', blocks: [{ chainId: 1, block: 23456789, time: '2026-10-12T14:01:47Z' }] } },
                 }),
         });
-        await run(['query', 'contracts', '--on', 'tag:Vaults', '--read', 'sp=convertToAssets(1000000000000000000)', '--read', 'sp7=convertToAssets(1000000000000000000) in asset() as amount at 7d', '--show', 'apr=(sp - sp7) / sp7 * 52', '--sort', 'apr']);
+        await run(['query', 'contracts', '--on', 'group:Vaults', '--read', 'sp=convertToAssets(1000000000000000000)', '--read', 'sp7=convertToAssets(1000000000000000000) in asset() as amount at 7d', '--show', 'apr=(sp - sp7) / sp7 * 52', '--sort', 'apr']);
         expect(calls[0].body.input).toEqual({
             show: [{ name: 'apr', expr: '(sp - sp7) / sp7 * 52' }],
             sort: 'apr',
@@ -188,7 +188,7 @@ describe('query contracts --read', () => {
                     more: 30,
                 }),
         });
-        await run(['query', 'contracts', '--on', 'tag:Vaults', '--read', 'sp=convertToAssets(1000000000000000000)', '--series', '30d', '--every', '1d']);
+        await run(['query', 'contracts', '--on', 'group:Vaults', '--read', 'sp=convertToAssets(1000000000000000000)', '--series', '30d', '--every', '1d']);
         expect(calls[0].body.input).toEqual({ group: 'Vaults', reads: [{ name: 'sp', call: 'convertToAssets(1000000000000000000)' }], series: { from: '30d', every: '1d' } });
         const out = printed().join('\n');
         expect(out).toMatch(/Series: every 1d · 31 points · 2026-09-19 14:02 → 2026-10-19 14:02/);
@@ -207,7 +207,7 @@ describe('query transactions / transfers / wallets', () => {
             'POST /api/mainnet/tools/query_transactions': () =>
                 ok({ dataset: 'transactions', columns: [{ key: 'time', label: 'Time', kind: 'number', unit: 'time' }, { key: 'contract', label: 'Contract', kind: 'text' }, { key: 'status', label: 'Status', kind: 'text' }], rows: [{ hash: '0xabc', time: 1_700_000_000, contract: 'Wintermute USDC', status: 'failed' }], matched: 1, returned: 1, more: 0, notes: ['History starts 2026-10-18 for the newest of these contracts; earlier activity is not counted (still being read).'] }),
         });
-        await run(['query', 'transactions', '--on', 'tag:Wildcat markets', '--last', '30d', '--signer', '0x' + '1'.repeat(40), '--failed', '--routed', '--method', 'borrow', '--by', 'day', '--count']);
+        await run(['query', 'transactions', '--on', 'group:Wildcat markets', '--last', '30d', '--signer', '0x' + '1'.repeat(40), '--failed', '--routed', '--method', 'borrow', '--by', 'day', '--count']);
         const out = printed();
         expect(calls[0].body.input).toEqual({ by: ['day'], measure: { fn: 'count' }, group: 'Wildcat markets', signer: '0x' + '1'.repeat(40), failed: true, direct: false, method: 'borrow', days: 30 });
         expect(out.join('\n')).toContain('2023-11-14 22:13  Wintermute USDC  failed');
@@ -249,31 +249,31 @@ describe('query measures', () => {
 
     it('--measure, --having and a group --sort go to the tool; query table names its table, with days or among', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/query_data': () => ok({ dataset: 'metric', data: { name: 'DZap swaps', kind: 'data' }, columns: [], rows: [], matched: 0, returned: 0, more: 0 }),
+            'POST /api/mainnet/tools/query_table': () => ok({ dataset: 'metric', data: { name: 'DZap swaps', kind: 'data' }, columns: [], rows: [], matched: 0, returned: 0, more: 0 }),
         });
         await run(['query', 'table', 'DZap', 'swaps', '--last', '90d', '--by', 'wallet', '--measure', 'volume=sum(vol)', '--measure', 'swaps=count', '--having', 'volume > 10000', '--sort', 'swaps']);
         await run(['query', 'table', 'Withdrawal rounds', '--among', 'all', '--by', 'contract', '--count']);
         expect(calls.map((c) => c.body.input)).toEqual([
-            { sort: 'swaps', by: ['wallet'], measures: [{ name: 'volume', fn: 'sum', expr: 'vol' }, { name: 'swaps', fn: 'count' }], having: 'volume > 10000', data: 'DZap swaps', days: 90 },
-            { by: ['contract'], measure: { fn: 'count' }, data: 'Withdrawal rounds', among: 'all' },
+            { sort: 'swaps', by: ['wallet'], measures: [{ name: 'volume', fn: 'sum', expr: 'vol' }, { name: 'swaps', fn: 'count' }], having: 'volume > 10000', table: 'DZap swaps', days: 90 },
+            { by: ['contract'], measure: { fn: 'count' }, table: 'Withdrawal rounds', among: 'all' },
         ]);
     });
 
     it('--column names the columns a listing shows, in order, repeated or as a comma list', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/query_data': () => ok({ dataset: 'metric', data: { name: 'DZap swaps', kind: 'rows' }, columns: [], rows: [], matched: 0, returned: 0, more: 0 }),
+            'POST /api/mainnet/tools/query_table': () => ok({ dataset: 'metric', data: { name: 'DZap swaps', kind: 'rows' }, columns: [], rows: [], matched: 0, returned: 0, more: 0 }),
         });
         await run(['query', 'table', 'DZap swaps', '--column', 'time', '--column', 'tx,amountIn', '--column', ' dollars ']);
-        expect(calls[0].body.input).toEqual({ data: 'DZap swaps', columns: ['time', 'tx', 'amountIn', 'dollars'] });
+        expect(calls[0].body.input).toEqual({ table: 'DZap swaps', columns: ['time', 'tx', 'amountIn', 'dollars'] });
     });
 
     it('--status and --detail go to the tool: a category with its options and rules, the lines each row opens onto', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/query_data': () => ok({ dataset: 'metric', data: { name: 'Swaps', kind: 'rows' }, columns: [], rows: [], matched: 0, returned: 0, more: 0 }),
+            'POST /api/mainnet/tools/query_table': () => ok({ dataset: 'metric', data: { name: 'Swaps', kind: 'rows' }, columns: [], rows: [], matched: 0, returned: 0, more: 0 }),
         });
         await run(['query', 'table', 'Swaps', '--status', 'Type: Batch={Event} == "DZapBatchTokenSwapped"; Single', '--column', 'time,Type', '--detail', 'fromToken', '--detail', 'amountIn']);
         expect(calls[0].body.input).toEqual({
-            data: 'Swaps',
+            table: 'Swaps',
             status: [{ label: 'Type', options: [{ name: 'Batch', when: '{Event} == "DZapBatchTokenSwapped"' }, { name: 'Single' }] }],
             columns: ['time', 'Type'],
             detail: ['fromToken', 'amountIn'],
@@ -282,7 +282,7 @@ describe('query measures', () => {
 
     it('a row that opens onto lines prints them under it, each amount with its symbol', async () => {
         mockApi({
-            'POST /api/mainnet/tools/query_data': () =>
+            'POST /api/mainnet/tools/query_table': () =>
                 ok({
                     dataset: 'metric',
                     columns: [{ key: 'tx', label: 'Tx' }, { key: 'Type', label: 'Type' }, { key: 'dollars', label: 'Dollars', unit: 'usd' }],
@@ -306,7 +306,7 @@ describe('query measures', () => {
 
     it('a table still indexing prints that it is, and none of the rows so far', async () => {
         mockApi({
-            'POST /api/mainnet/tools/query_data': () => ok({ dataset: 'metric', filling: true, columns: [{ key: 'dollars', label: 'Dollars', kind: 'number' }], rows: [{ dollars: 5 }], matched: 1, returned: 1, more: 0 }),
+            'POST /api/mainnet/tools/query_table': () => ok({ dataset: 'metric', filling: true, columns: [{ key: 'dollars', label: 'Dollars', kind: 'number' }], rows: [{ dollars: 5 }], matched: 1, returned: 1, more: 0 }),
         });
         await run(['query', 'table', 'DZap swaps']);
         const out = printed().join('\n');
@@ -319,12 +319,12 @@ describe('query measures', () => {
         await expect(run(['query', 'table', 'x', '--measure', 'n=count'])).rejects.toThrow(/say --by/);
         await expect(run(['query', 'table', 'x', '--by', 'wallet', '--count', '--measure', 'n=count'])).rejects.toThrow(/not both/);
         await expect(run(['query', 'table', 'x', '--having', 'rows > 1'])).rejects.toThrow(/--having keeps groups/);
-        await expect(run(['query', 'data'])).rejects.toThrow(/Name the data/);
+        await expect(run(['query', 'table'])).rejects.toThrow(/Missing the table/);
     });
 
     it('a part line under a breakdown carries every measure of its row', async () => {
         mockApi({
-            'POST /api/mainnet/tools/query_data': () =>
+            'POST /api/mainnet/tools/query_table': () =>
                 ok({
                     dataset: 'metric',
                     columns: [
@@ -356,11 +356,11 @@ describe('tables kept from a question, and snapshots', () => {
         ok({ dataset: 'data', columns: [], rows: [{ wallet: '0xa', volume: 5 }], matched: 1, returned: 1, more: 0, saved: { id: 'q1', url: `http://app/${kept ? 'tables' : 'queries'}/q1`, as: 'table', title: 'Top wallets', asOf: '2026-10-26T00:00:00Z', ...(kept ? { kept } : {}) } });
 
     it('table create on another table asks the question through query and keeps it as a table named by the table', async () => {
-        const calls = mockApi({ 'POST /api/mainnet/tools/query_data': () => saved(true) });
+        const calls = mockApi({ 'POST /api/mainnet/tools/query_table': () => saved(true) });
         await run(['table', 'create', 'Top wallets', '--on', 'table:DZap activity', '--last', '24h', '--by', 'wallet', '--measure', 'volume=sum(vol)']);
         expect(calls.map((c) => [c.path, c.body.input])).toEqual([
             // one kind of kept answer since 2026-10-28: a table; `as` and `keep` went with the snapshots
-            ['/api/mainnet/tools/query_data', { by: ['wallet'], measures: [{ name: 'volume', fn: 'sum', expr: 'vol' }], data: 'DZap activity', days: 1, save: { title: 'Top wallets' } }],
+            ['/api/mainnet/tools/query_table', { by: ['wallet'], measures: [{ name: 'volume', fn: 'sum', expr: 'vol' }], table: 'DZap activity', days: 1, save: { title: 'Top wallets' } }],
         ]);
         expect(printed().join('\n')).toMatch(/Table under Tables · Top wallets: http:\/\/app\/tables\/q1/);
     });
@@ -376,41 +376,41 @@ describe('tables kept from a question, and snapshots', () => {
         mockApi({});
         await expect(run(['table', 'create', 'X', '--on', 'table:Swaps', '--formula', 'A={B}'])).rejects.toThrow(/--formula is for a table whose rows are things an event announces/);
         await expect(run(['table', 'create', 'X', '--on', 'table:Swaps', '--by', 'wallet', '--count', '--save'])).rejects.toThrow(/--save is gone/);
-        await expect(run(['table', 'create', 'X', '--on', 'tag:G'])).rejects.toThrow(/Say what a row is: --each <Event>/);
+        await expect(run(['table', 'create', 'X', '--on', 'group:G'])).rejects.toThrow(/Missing --each or --on table:"<name>" \(what a row is\): --each <Event>/);
     });
 
-    it('table create --each is one call: the rows kept as data of its own, off the lists, and the question over them kept as the table, with the title and the question carried in `table`', async () => {
+    it('table create --each is one call to create_table: the events a row is in `each`, and what the table shows of them in `question`', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/define_data': () => saved(true),
+            'POST /api/mainnet/tools/create_table': () => saved(true),
         });
         await run([
-            'table', 'create', 'Top integrators', '--on', 'tag:DZap Routers',
+            'table', 'create', 'Top integrators', '--on', 'group:DZap Routers',
             '--each', 'DZapTokenSwapped', '--each', 'BridgeStarted', '--pair', 'DZapBridgeStarted on transactionId',
             '--field', 'vol=usd(amount, from) on BridgeStarted', '--keep', 'integrator',
             '--where', 'vol > 0', '--by', 'integrator', '--measure', 'volume=sum(vol)',
         ]);
-        expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/define_data']);
+        expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/create_table']);
         expect(calls[0].body.input).toEqual({
             name: 'Top integrators',
             group: 'DZap Routers',
-            events: ['DZapTokenSwapped', 'BridgeStarted'],
+            each: ['DZapTokenSwapped', 'BridgeStarted'],
             pair: [{ event: 'DZapBridgeStarted', on: 'transactionId' }],
             fields: [{ name: 'vol', expr: 'usd(amount, from)', on: 'BridgeStarted' }],
             keep: ['integrator'],
             // the server fills the window from the rows' history when --last is not given
-            table: { title: 'Top integrators', where: 'vol > 0', by: ['integrator'], measures: [{ name: 'volume', fn: 'sum', expr: 'vol' }] },
+            question: { where: 'vol > 0', by: ['integrator'], measures: [{ name: 'volume', fn: 'sum', expr: 'vol' }] },
         });
         expect(printed().join('\n')).toMatch(/Table under Tables · Top wallets: http:\/\/app\/tables\/q1/);
     });
 
     it('--last on a table from events reaches back over the rows kept and is the question\'s window; a question the server refuses leaves nothing behind (it deletes the rows itself, 2026-10-30)', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/define_data': () => ({ status: 400, payload: { error: 'No column is called nope.' } }),
+            'POST /api/mainnet/tools/create_table': () => ({ status: 400, payload: { error: 'No column is called nope.' } }),
         });
         await expect(run(['table', 'create', 'X', '--on', 'Router', '--each', 'Swap', '--last', '30d', '--sort', 'nope'])).rejects.toThrow(/nope/);
-        expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/define_data']);
-        expect(calls[0].body.input).toEqual({ name: 'X', contract: 'Router', events: ['Swap'], history: 30, table: { title: 'X', days: 30, sort: 'nope' } });
-        await expect(run(['table', 'create', 'X', '--each', 'Swap'])).rejects.toThrow(/Say whose events: --on <contract> or --on tag:<group>/);
+        expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/tools/create_table']);
+        expect(calls[0].body.input).toEqual({ name: 'X', contract: 'Router', each: ['Swap'], history: 30, question: { days: 30, sort: 'nope' } });
+        await expect(run(['table', 'create', 'X', '--each', 'Swap'])).rejects.toThrow(/Say whose events: --on <contract> or --on group:<group>/);
     });
 });
 

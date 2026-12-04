@@ -1,30 +1,30 @@
-import { parseFlags, flag, flagAll, onlyFlags, requirePositional, type ParsedFlags } from './_args';
+import { parseFlags, flag, onlyFlags, requirePositional, type ParsedFlags } from './_args';
 import { ALERT_TYPE_WORD, monitorTrigger, monitorTriggerWord } from './_alertWords';
 import { apiRequest, requireAuth, ResolvedAuth } from '../credentials';
 import { openBrowser } from '../browser';
-import { runTool } from '../tools';
 import { formatValue, shortHex, TrackedMetric } from './metrics';
 import { parseChainId } from './watch';
 import { chainFlag, chainOf, limitFlag, parseRange } from '../data';
 import { DASH, chainLabel, fmtAge, fmtInt, fmtTime, plural, shortAddr, sparkline, table } from '../view';
 import { fmtSpan } from './oracles';
 import { parseUntil, type InvariantExpr } from '../monitor-expr';
+import { showHelp, unknownCommand } from './_help';
 
-// The flags this module takes are written once, in `notify help` (./notify): `monitor` is no longer a
-// command of its own (4.4.0, 2026-11-08), only what `notify` hands an alert on a condition to.
-const HELP = `Alerts are notifications: contract-dev notify help (contract-dev notify add alert …).`;
+// The flags this module takes are written once, in `alert help` (./alerts): `monitor` is no longer a
+// command of its own (4.4.0, 2026-11-08), only what `alerts` hands an alert on a condition to.
+const HELP = `An alert is made and changed with contract-dev alert: contract-dev alert help (contract-dev alert create …).`;
 
-const CHANNELS_HELP = `contract-dev channels — the workspace's alert destinations
+const CHANNELS_HELP = `contract-dev channel — the workspace's alert destinations
 
 Usage:
-  contract-dev channels                    List destinations (id, kind, label, target)
-  contract-dev channels add telegram       Connect a Telegram chat or group: prints a link to open in Telegram
-  contract-dev channels add slack [--channel <name>] [--workspace <name>] [--connect] [--no-browser]
-                                           Connect Slack (approved once in a browser), then add a channel
-  contract-dev channels test <id|label>    Send a test alert to one destination
-  contract-dev channels disable <id|label> Stop sending to it (kept, can be enabled again)
-  contract-dev channels enable <id|label>
-  contract-dev channels remove <id|label>  Disconnect it
+  contract-dev channel                    List destinations (id, kind, label, target)
+  contract-dev channel add telegram       Connect a Telegram chat or group: prints a link to open in Telegram
+  contract-dev channel add slack [--channel <name>] [--workspace <name>] [--connect] [--no-browser]
+                                          Connect Slack (approved once in a browser), then add a channel
+  contract-dev channel test <id|label>    Send a test alert to one destination
+  contract-dev channel disable <id|label> Stop sending to it (kept, can be enabled again)
+  contract-dev channel enable <id|label>
+  contract-dev channel remove <id|label>  Disconnect it
 
 add telegram prints a link for a chat with the bot and one for a group; open one in Telegram
 and press Start, and the command waits until the chat is connected.
@@ -35,9 +35,10 @@ that channel as a destination and the bot posts a note there; without it, it lis
 it can add. A private channel appears once the bot is invited to it (/invite @contract.dev).
 Write the channel without its # (or quote it): an unquoted # starts a comment in most shells.
 
-Discord and webhook destinations can no longer be added; existing ones are listed, tested and removed here.
+Email is added in the app, under Settings → Message destinations. Discord and webhook destinations can no
+longer be added; existing ones are listed, tested and removed here.
 Connecting Telegram or Slack, adding a channel and test need write access; enable, disable and remove
-need an owner or admin, as in the app.
+need an owner or admin. Enabling one again is done here: the app has no switch for it.
 `;
 
 export interface AlertChannel {
@@ -129,7 +130,8 @@ export interface Invariant {
   openIncident?: { id: string; openedAt: string; level: string; peakLevel: string } | null;
   incidents30d?: number;
   lastIncidentAt?: string | null;
-  incidents?: Array<{ id: string; openedAt: string; resolvedAt: string | null; level: string; peakLevel: string; ackedAt: string | null }>;
+  /** the times it alerted, newest first; `kind` 'fired' closes at once (Sent), `notifiedAt` is when its message went out */
+  incidents?: Array<{ id: string; kind?: string; openedAt: string; notifiedAt?: string | null; resolvedAt: string | null; level: string; peakLevel: string }>;
 }
 
 export async function listChannels(auth: ResolvedAuth): Promise<AlertChannel[]> {
@@ -148,7 +150,7 @@ export function findChannel(all: AlertChannel[], raw: string): AlertChannel {
   const byKind = all.filter((c) => c.kind.toLowerCase() === lower || c.kind.toLowerCase().replace(/_bot$/, '') === lower);
   if (byKind.length === 1) return byKind[0];
   if (byKind.length > 1) throw new Error(`${byKind.length} ${ref} destinations — name one by label: ${byKind.map((c) => c.label ?? c.id).join(', ')}`);
-  throw new Error(`No alert destination matches "${ref}" (run \`contract-dev channels\`).`);
+  throw new Error(`No alert destination matches "${ref}" (run \`contract-dev channel\`).`);
 }
 
 const describeChannel = (c: AlertChannel) => `${c.kind} ${c.label ?? c.target}`;
@@ -212,8 +214,8 @@ async function addTelegram(): Promise<AlertChannel> {
   console.log('Waiting for Telegram…');
   const expires = Date.parse(link.expiresAt);
   const channel = await waitFor(async () => (await listChannels(auth)).find((c) => c.kind === 'telegram' && !before.has(c.id)), Number.isFinite(expires) ? expires : Date.now() + 10 * 60_000);
-  if (!channel) throw new Error('The link expired before a chat was connected. Run contract-dev channels add telegram again.');
-  console.log(`Connected ${describeChannel(channel)} (${channel.id}). Send it a test with: contract-dev channels test ${channel.id}`);
+  if (!channel) throw new Error('The link expired before a chat was connected. Run contract-dev channel add telegram again.');
+  console.log(`Connected ${describeChannel(channel)} (${channel.id}). Send it a test with: contract-dev channel test ${channel.id}`);
   return channel;
 }
 
@@ -248,7 +250,7 @@ function pickWorkspace(all: SlackWorkspace[], ref: string | undefined): SlackWor
 }
 
 async function addSlack(flags: ParsedFlags): Promise<unknown> {
-  onlyFlags(flags, 'channels add slack', SLACK_FLAGS);
+  onlyFlags(flags, 'channel add slack', SLACK_FLAGS);
   const channelRef = flag(flags, 'channel');
   const workspaceRef = flag(flags, 'workspace');
   if (channelRef === 'true') throw new Error('--channel needs a channel name, like --channel alerts.');
@@ -266,7 +268,7 @@ async function addSlack(flags: ParsedFlags): Promise<unknown> {
     if (flags['no-browser'] !== 'true') openBrowser(url);
     console.log('Waiting for Slack…');
     fresh = await waitFor(async () => (await apiRequest<{ workspaces: SlackWorkspace[] }>(auth, 'GET', '/api/cli/slack')).workspaces?.find((w) => !before.has(w.id)), Date.now() + 10 * 60_000);
-    if (!fresh) throw new Error('Slack was not connected within 10 minutes. Run contract-dev channels add slack again.');
+    if (!fresh) throw new Error('Slack was not connected within 10 minutes. Run contract-dev channel add slack again.');
     console.log(`Connected the Slack workspace ${fresh.teamName ?? fresh.id}.`);
   }
   const ws = fresh ?? pickWorkspace(workspaces, workspaceRef);
@@ -276,12 +278,12 @@ async function addSlack(flags: ParsedFlags): Promise<unknown> {
     console.log(channels.length > 0 ? `Channels in ${team} that can be added:` : `No channels in ${team} can be added yet.`);
     for (const c of channels.slice(0, SLACK_LIST_MAX)) console.log(`  #${c.name}${c.isPrivate ? '  (private)' : ''}`);
     if (channels.length > SLACK_LIST_MAX) console.log(`  … ${fmtInt(channels.length - SLACK_LIST_MAX)} more`);
-    console.log('Add one with: contract-dev channels add slack --channel <name>');
+    console.log('Add one with: contract-dev channel add slack --channel <name>');
     return { workspace: ws, channels };
   }
   const want = channelRef.trim().replace(/^#/, '').toLowerCase();
   const picked = channels.find((c) => c.id === channelRef.trim() || c.name.toLowerCase() === want);
-  if (!picked) throw new Error(`No channel #${want} in ${team} can be added. A private channel appears once the bot is invited to it (/invite @contract.dev); contract-dev channels add slack lists the ones that can.`);
+  if (!picked) throw new Error(`No channel #${want} in ${team} can be added. A private channel appears once the bot is invited to it (/invite @contract.dev); contract-dev channel add slack lists the ones that can.`);
   const r = await apiRequest<{ channel: AlertChannel; created: boolean }>(auth, 'POST', '/api/cli/alert-channels', { kind: 'slack', installId: ws.id, channelId: picked.id });
   console.log(r.created ? `Added #${picked.name} in ${team} (${r.channel.id}); the bot posted a note there.` : `#${picked.name} in ${team} is already a destination (${r.channel.id}).`);
   return r;
@@ -293,18 +295,21 @@ export async function channelsCommand(args: string[] = []): Promise<AlertChannel
     case 'help':
     case '-h':
     case '--help':
-      console.log(CHANNELS_HELP);
+      showHelp(CHANNELS_HELP);
       return;
     case 'add': {
       const flags = parseFlags(rest);
       const kind = String(flags._[0] ?? '').toLowerCase();
       if (kind === 'telegram') {
-        onlyFlags(flags, 'channels add telegram', []);
+        onlyFlags(flags, 'channel add telegram', []);
         return await addTelegram();
       }
       if (kind === 'slack') return await addSlack(flags);
-      if (kind === 'discord') throw new Error('Discord is connected in the app under Settings → Message destinations.');
-      throw new Error('Say which: contract-dev channels add telegram, or contract-dev channels add slack [--channel <name>].');
+      // what a destination can be now: Slack and Telegram from here, those and email in the app; Discord and webhook no longer
+      const ADDABLE = 'contract-dev channel add telegram, or contract-dev channel add slack [--channel <name>]; email is added in the app, under Settings → Message destinations.';
+      if (kind === 'email') throw new Error('Email is added in the app, under Settings → Message destinations.');
+      if (['discord', 'discord_bot', 'webhook'].includes(kind)) throw new Error(`${kind === 'webhook' ? 'Webhook' : 'Discord'} destinations can no longer be added. Add one with ${ADDABLE}`);
+      throw new Error(`Missing the kind of channel: ${ADDABLE}`);
     }
     case 'test':
     case 'enable':
@@ -312,7 +317,7 @@ export async function channelsCommand(args: string[] = []): Promise<AlertChannel
     case 'remove':
     case 'rm': {
       const flags = parseFlags(rest);
-      const ref = requirePositional(flags._ as string[], 0, 'destination (id or label)');
+      const ref = requirePositional(flags._ as string[], 0, 'channel (id or label)');
       const auth = requireAuth();
       const channel = findChannel(await listChannels(auth), ref);
       if (sub === 'test') {
@@ -322,7 +327,7 @@ export async function channelsCommand(args: string[] = []): Promise<AlertChannel
       }
       if (sub === 'remove' || sub === 'rm') {
         await apiRequest(auth, 'DELETE', `/api/cli/alert-channels/${channel.id}`);
-        console.log(`Removed ${describeChannel(channel)}. Monitors that sent there no longer do.`);
+        console.log(`Removed ${describeChannel(channel)}. Alerts and reports that sent there no longer do.`);
         return { ok: true, id: channel.id };
       }
       const enabled = sub === 'enable';
@@ -334,18 +339,20 @@ export async function channelsCommand(args: string[] = []): Promise<AlertChannel
     case 'list':
       break;
     default:
-      console.error(`Unknown channels subcommand: ${sub}\n`);
-      console.error(CHANNELS_HELP);
-      process.exit(1);
+      throw unknownCommand('channel', sub, ['add', 'test', 'enable', 'disable', 'list']);
   }
   const channels = await listChannels(requireAuth());
   if (!channels.length) {
-    console.log('No alert destinations. Connect one with contract-dev channels add telegram or contract-dev channels add slack (Discord in the app).');
+    console.log('No alert destinations. Connect one with contract-dev channel add telegram or contract-dev channel add slack, or add email in the app under Settings → Message destinations.');
     return [];
   }
-  for (const c of channels) {
-    console.log(`${c.id}  ${c.kind.padEnd(12)} ${(c.label ?? '').padEnd(24)} ${c.target}${c.enabled ? '' : '  (disabled)'}`);
-  }
+  for (const line of table(channels, [
+    { header: 'Id', value: (c) => c.id },
+    { header: 'Kind', value: (c) => c.kind },
+    { header: 'Label', value: (c) => c.label ?? '' },
+    { header: 'Target', value: (c) => `${c.target}${c.enabled ? '' : '  (disabled)'}` },
+  ]))
+    console.log(line);
   return channels;
 }
 
@@ -369,7 +376,7 @@ export function resolveChannelIds(allChannels: AlertChannel[], refs: string[]): 
       continue;
     }
     const disabled = allChannels.find((c) => !c.enabled && matches(c));
-    if (disabled) throw new Error(`"${ref}" is a disabled destination — re-enable it under Settings → Message destinations first.`);
+    if (disabled) throw new Error(`"${ref}" is a disabled destination. Enable it first: contract-dev channel enable ${disabled.id}`);
     const byKind = channels.filter((c) => c.kind.toLowerCase() === lower || c.kind.toLowerCase().replace(/_bot$/, '') === lower);
     if (byKind.length === 1) {
       ids.add(byKind[0].id);
@@ -378,9 +385,9 @@ export function resolveChannelIds(allChannels: AlertChannel[], refs: string[]): 
     if (byKind.length > 1) {
       throw new Error(`${byKind.length} ${ref} destinations — name one by label: ${byKind.map((c) => c.label ?? c.id).join(', ')}`);
     }
-    throw new Error(`No alert destination matches "${ref}" (run \`contract-dev channels\`).`);
+    throw new Error(`No alert destination matches "${ref}" (run \`contract-dev channel\`).`);
   }
-  if (ids.size === 0) throw new Error('Pick at least one destination with --to (see `contract-dev channels`).');
+  if (ids.size === 0) throw new Error('Pick at least one destination with --to (see `contract-dev channel`).');
   return Array.from(ids);
 }
 
@@ -399,27 +406,19 @@ export async function resolveMonitor(auth: ResolvedAuth, ref: string): Promise<I
   const lower = ref.trim().toLowerCase();
   const byName = all.filter((m) => m.name.toLowerCase() === lower || slugOf(m.name) === lower);
   if (byName.length === 1) return byName[0];
-  if (byName.length > 1) throw new Error(`${byName.length} monitors are named "${ref}" — use an id: ${byName.map((m) => m.id).join(', ')}`);
-  throw new Error(`No monitor matches "${ref}" (run \`contract-dev notify --type alert\` to list them).`);
-}
-
-function parseMaxAge(flags: ReturnType<typeof parseFlags>): number | undefined {
-  const raw = flag(flags, 'max-age');
-  if (raw === undefined) return undefined;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 30) throw new Error('--max-age is in seconds and must be at least 30');
-  return n;
+  if (byName.length > 1) throw new Error(`${byName.length} alerts are named "${ref}" — use an id: ${byName.map((m) => m.id).join(', ')}`);
+  throw new Error(`No alert matches "${ref}" (run \`contract-dev alert\` to list them).`);
 }
 
 export async function monitorsCommand(args: string[] = []): Promise<Invariant[] | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const auth = requireAuth();
   const { invariants } = await apiRequest<{ invariants: Invariant[] }>(auth, 'GET', '/api/mainnet/invariants');
   if (!invariants?.length) {
-    console.log('No monitors. Create one with `contract-dev notify add alert --on metric:"<metric>" --when "value < 25000"`.');
+    console.log('No alerts on a condition. Create one with `contract-dev alert create --on metric:"<metric>" --when "value < 25000"`.');
     return [];
   }
   // the destinations by name, so routing can be checked from the list; a count when they cannot be read
@@ -436,25 +435,12 @@ export async function monitorsCommand(args: string[] = []): Promise<Invariant[] 
 export async function monitorCommand(args: string[]): Promise<unknown> {
   const [sub, ...rest] = args;
   switch (sub) {
-    case 'add':
-      return await addMonitor(rest);
     case 'show':
       return await showMonitor(rest);
-    case 'set':
-      return await setMonitor(rest);
-    case 'rename':
-      return await patchMonitor(rest, 'rename');
-    case 'pause':
-      return await patchMonitor(rest, 'pause');
-    case 'resume':
-      return await patchMonitor(rest, 'resume');
     case 'snooze':
       return await patchMonitor(rest, 'snooze');
     case 'unsnooze':
       return await patchMonitor(rest, 'unsnooze');
-    case 'delete':
-    case 'remove':
-      return await deleteMonitor(rest);
     case 'sightings':
       return await sightingsSubcommand(rest);
     case 'exclude':
@@ -467,142 +453,11 @@ export async function monitorCommand(args: string[]): Promise<unknown> {
     case '-h':
     case '--help':
     case undefined:
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
-      console.error(`Unknown monitor subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('monitor', sub, ['show', 'snooze', 'unsnooze', 'sightings', 'exclude', 'include', 'list']);
   }
-}
-
-/** The flags a monitor on a tracked value takes, and the ones `monitor set` takes. */
-const VALUE_FLAGS = ['when', 'warn', 'to', 'name', 'max-age', 'per'] as const;
-const SET_FLAGS = ['when', 'warn', 'no-warn', 'to', 'max-age', 'no-max-age', 'name'] as const;
-/** The flags an event or silence monitor takes. */
-const INTENT_FLAGS = ['on', 'group', 'chain', 'event', 'silence', 'failures', 'overdue', 'answer', 'match', 'rows', 'by', 'method', 'for', 'when', 'name', 'to', 'yes'] as const;
-
-/** A --when / --warn formula as given; a bare number is refused, as it says nothing about which way. */
-function formulaFlag(flags: ParsedFlags, key: 'when' | 'warn', example: string): string | undefined {
-  const v = flag(flags, key);
-  if (v === undefined) return undefined;
-  if (v === 'true' || !v.trim()) throw new Error(`--${key} needs the formula: --${key} "${example}".`);
-  if (/^-?[\d.,]+$/.test(v.trim())) throw new Error(`--${key} is a formula: --${key} "value < ${v.trim().replace(/,/g, '')}".`);
-  return v;
-}
-
-interface ValueMonitorResult {
-  monitor: { id: string; name: string; rule: string | null; warn?: string };
-}
-
-async function addMonitor(args: string[]): Promise<unknown> {
-  if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
-    return;
-  }
-  const flags = parseFlags(args);
-  // --on / --event / --silence: a monitor from a sentence, built and saved by the server.
-  if (isIntentForm(flags)) return await addMonitorFromIntent(flags);
-  onlyFlags(flags, 'notify add alert', VALUE_FLAGS);
-  const ref = requirePositional(flags._ as string[], 0, 'tracked value (id or label)');
-  // one formula in the shared grammar, judged by the server (add_value_monitor)
-  const when = formulaFlag(flags, 'when', 'value < 25000');
-  if (when === undefined) throw new Error('A monitor needs its rule: --when "value < 25000" (or value > {Other value} * 1.05, value < previous * 0.99, value < ago(24h) * 0.8).');
-  const input: Record<string, unknown> = { value: ref, when };
-  const warn = formulaFlag(flags, 'warn', 'value < 30000');
-  if (warn !== undefined) input.warn = warn;
-  const name = flag(flags, 'name');
-  if (name && name !== 'true') input.name = name;
-  const toRaw = flag(flags, 'to');
-  if (toRaw === 'true') throw new Error('--to needs a destination (see `contract-dev channels`).');
-  if (toRaw) input.to = toRaw.split(',').map((x) => x.trim()).filter(Boolean);
-  const maxAge = parseMaxAge(flags);
-  if (maxAge !== undefined) input.maxAgeSec = maxAge;
-  // a window over an event, table or group metric split by contract: judged as a whole or each on its own
-  const per = flag(flags, 'per');
-  if (per !== undefined) {
-    if (per !== 'total' && per !== 'each') throw new Error('--per takes total (the metric as a whole) or each (every contract on its own).');
-    input.per = per;
-  }
-  const r = await runTool<ValueMonitorResult>(requireAuth(), 'add_value_monitor', input);
-  // the rule as written, the way it alerts: the stored one is the healthy side the monitor checks, which reads backwards
-  console.log(`Created monitor "${r.monitor.name}" (${r.monitor.id}): alerts when ${when}${warn !== undefined ? `, warns when ${warn}` : ''}`);
-  console.log('First verdict on the next reading.');
-  return r;
-}
-
-async function setMonitor(args: string[]): Promise<Invariant | ValueMonitorResult> {
-  const flags = parseFlags(args);
-  onlyFlags(flags, 'notify set', SET_FLAGS);
-  const ref = requirePositional(flags._ as string[], 0, 'monitor (id or name)');
-  const auth = requireAuth();
-  const existing = await resolveMonitor(auth, ref);
-
-  // the rule and its warning: formulas, rebuilt by the server on the value the monitor watches
-  const when = formulaFlag(flags, 'when', 'value < 25000');
-  const warn = formulaFlag(flags, 'warn', 'value < 30000');
-  const noWarn = flag(flags, 'no-warn') === 'true';
-  if (warn !== undefined && noWarn) throw new Error('Pass --warn "<formula>" or --no-warn, not both.');
-
-  // the rest, checked before anything changes
-  const body: Record<string, unknown> = {};
-  const toRaw = flag(flags, 'to');
-  if (toRaw !== undefined) {
-    if (toRaw === 'true') throw new Error('--to needs at least one destination');
-    body.channelIds = resolveChannelIds(await listChannels(auth), toRaw.split(','));
-  }
-  const maxInputAgeSec = parseMaxAge(flags);
-  if (maxInputAgeSec !== undefined) body.maxInputAgeSec = maxInputAgeSec;
-  if (flag(flags, 'no-max-age') === 'true') body.maxInputAgeSec = null;
-  const name = flag(flags, 'name');
-  if (name && name !== 'true') body.name = name;
-
-  let ruled: ValueMonitorResult | null = null;
-  if (when !== undefined || warn !== undefined || noWarn) {
-    ruled = await runTool<ValueMonitorResult>(auth, 'set_value_monitor', {
-      monitor: existing.id,
-      ...(when !== undefined ? { when } : {}),
-      ...(warn !== undefined ? { warn } : {}),
-      ...(noWarn ? { noWarn: true } : {}),
-    });
-  }
-
-  if (!ruled && Object.keys(body).length === 0) throw new Error('Nothing to change — pass --when, --warn/--no-warn, --to, --max-age or --name.');
-  // a new rule as written, the way it alerts; otherwise the rule the monitor has, worded by the server when it can
-  const asWritten = [when !== undefined ? `alerts when ${when}` : null, warn !== undefined ? `warns when ${warn}` : null, noWarn ? 'no warning' : null].filter(Boolean).join(', ');
-  if (Object.keys(body).length === 0) {
-    console.log(`Updated "${ruled!.monitor.name}": ${asWritten}`);
-    return ruled!;
-  }
-  const { invariant } = await apiRequest<{ invariant: Invariant }>(auth, 'PATCH', `/api/mainnet/invariants/${existing.id}`, body);
-  console.log(`Updated "${invariant.name}": ${asWritten || ruleText(invariant)}`);
-  return invariant;
-}
-
-// ── a monitor from a sentence: --on <contract> --event <Name> [--when …] / --silence [--method …] [--for …] ──
-//
-// The server's create_monitor tool turns the intent into the exact monitor — the sentence it
-// will print, the conditions in the field's units — and saves it at once.
-
-export interface MonitorIntent {
-  mode: 'silence' | 'failures' | 'overdue';
-  /** One contract, or `group` for one monitor on each contract of a group. */
-  contract?: string;
-  group?: string;
-  chainId?: number;
-  event?: string;
-  method?: string;
-  /** When it alerts, one formula: amount(value, emitter()) >= 1000 and to != 0x…, usd(abs(amount0), token0()) > 1000000. */
-  when?: string;
-  windowSec?: number;
-  /** failures: which transactions count (a where over the transactions' columns and {args.<path>}), and the column to judge per value of. */
-  rows?: string;
-  by?: string;
-  /** overdue: the events that answer the open, and the fields they share (requestId, or requestId=_requestId). */
-  answer?: string[];
-  match?: string[];
-  name?: string;
-  destinations?: string[];
 }
 
 export interface BacktestFiring {
@@ -615,13 +470,6 @@ export interface BacktestFiring {
 
 export type Backtest = { window: string; matches: number; recent: BacktestFiring[]; scanned?: number; capped?: boolean } | { window: string; occurrences: number; lastSeenAt: string | null };
 
-export interface CreatedFromIntent {
-  monitor: Invariant;
-  sentence: string;
-  backtest: Backtest | null;
-  notes?: string[];
-}
-
 /** 90m · 24h · 3d (also 3600s, 1w) → seconds, from a minute to 30 days. */
 export function parseDuration(raw: string, label = '--for'): number {
   const m = /^(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|week|weeks)$/i.exec(raw.trim());
@@ -630,85 +478,6 @@ export function parseDuration(raw: string, label = '--for'): number {
   const sec = Number(m[1]) * (unit === 's' ? 1 : unit === 'm' ? 60 : unit === 'h' ? 3600 : unit === 'd' ? 86_400 : 604_800);
   if (sec < 60 || sec > 2_592_000) throw new Error(`${label} must be between 1 minute and 30 days (got: ${raw})`);
   return sec;
-}
-
-const isIntentForm = (flags: ParsedFlags): boolean => ['on', 'group', 'event', 'silence', 'failures', 'overdue'].some((k) => flag(flags, k) !== undefined);
-
-/** The flags → the intent create_monitor takes. */
-export function buildIntent(flags: ParsedFlags, command = 'notify add alert'): MonitorIntent {
-  onlyFlags(flags, command, INTENT_FLAGS);
-  const on = flag(flags, 'on');
-  const group = flag(flags, 'group');
-  if (on === 'true') throw new Error('--on needs a contract: the watched contract, by address or name.');
-  if (group === 'true') throw new Error('--on tag:<group> needs a group name.');
-  if (on !== undefined && group !== undefined) throw new Error('Pick --on <contract> or --on tag:<group>, not both.');
-  if (on === undefined && group === undefined) throw new Error('Say where: --on <contract> (a watched contract, by address or name) or --on tag:<group> (each contract of a group).');
-  const bare = (k: string, hint: string): boolean => {
-    const v = flag(flags, k);
-    if (v !== undefined && v !== 'true') throw new Error(`--${k} takes no value; ${hint}.`);
-    return v !== undefined;
-  };
-  const silence = bare('silence', 'name the method with --method <name>');
-  const failures = bare('failures', 'say which transactions count with --rows "<where>"');
-  const overdue = bare('overdue', 'name the open with --each <Event> and the answer with --answer <Name>');
-  if ([silence, failures, overdue].filter(Boolean).length > 1) throw new Error('Pick one of --silence, --failures or --overdue.');
-  const event = flag(flags, 'event');
-  const method = flag(flags, 'method');
-  const forRaw = flag(flags, 'for');
-  const name = flag(flags, 'name');
-  if (event === 'true') throw new Error('--each needs the event\'s name');
-  if (method === 'true') throw new Error('--method needs the method\'s name');
-  if (name === 'true') throw new Error('--name needs a value');
-  if (!silence && !failures && !overdue)
-    throw new Error(
-      event !== undefined
-        ? 'An event each time it is emitted is an alert on something happening: `contract-dev notify add alert … --on <contract> --each <Event> --message "…"`. On a condition: --silence (it stops), --failures (its calls fail) or --overdue --answer <Name> (it is not answered in time).'
-        : 'Say what to watch: --silence (the contract goes quiet), --failures (its transactions start failing) or --overdue --each <Open> --answer <Close> (something opened is not answered in time).',
-    );
-  // calls are not collected (2026-11-08): a silence is of an event, and there is no alert on a function call
-  if (method !== undefined) throw new Error('A silence on a method is not available: calls are not collected. Watch an event the method emits: --silence --each <Event>.');
-  if (silence && event === undefined) throw new Error('--silence needs the event whose absence matters: --silence --each <Event> (calls are not collected, so "no calls at all" cannot be watched).');
-  if (failures && (event !== undefined || method !== undefined)) throw new Error('A failures alert takes --rows and --by, not --each or --method.');
-  const answers = flagAll(flags, 'answer').filter((v) => v !== 'true').flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
-  const matches = flagAll(flags, 'match').filter((v) => v !== 'true').flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
-  if (!overdue && (answers.length > 0 || matches.length > 0 || flag(flags, 'answer') !== undefined || flag(flags, 'match') !== undefined)) throw new Error('--answer and --match are for an overdue alert: add --overdue.');
-  if (overdue) {
-    if (event === undefined) throw new Error('--overdue needs the event that opens something: --each WithdrawalRequested.');
-    if (answers.length === 0) throw new Error('--overdue needs the event that answers it: --answer WithdrawalClaimed (repeat for several).');
-    if (forRaw === undefined) throw new Error('--overdue needs how long an answer may take: --for 3d.');
-    if (method !== undefined) throw new Error('An overdue alert pairs two events: --each and --answer, not --method.');
-  }
-  const rows = flag(flags, 'rows');
-  const by = flag(flags, 'by');
-  if ((rows !== undefined || by !== undefined) && !failures) throw new Error('--rows and --by are for a failures alert: add --failures.');
-  if (rows === 'true') throw new Error('--rows needs the where: --rows \'{method} == "swap"\'.');
-  if (by === 'true') throw new Error('--by needs a column: --by args.swapExecutionData[0].dex');
-  if (silence && event !== undefined && method !== undefined) throw new Error('A silence alert watches an event or a method, not both.');
-  const destinations = flagAll(flags, 'to')
-    .filter((v) => v !== 'true')
-    .flatMap((v) => v.split(','))
-    .map((v) => v.trim())
-    .filter(Boolean);
-  const chainId = chainFlag(flags);
-  const mode = failures ? 'failures' : overdue ? 'overdue' : 'silence';
-  const intent: MonitorIntent = on !== undefined ? { mode, contract: on } : { mode, group };
-  if (answers.length > 0) intent.answer = answers;
-  if (matches.length > 0) intent.match = matches;
-  if (rows !== undefined) intent.rows = rows;
-  if (by !== undefined) intent.by = by;
-  if (chainId !== undefined) intent.chainId = chainId;
-  if (event !== undefined) intent.event = event;
-  if (method !== undefined) intent.method = method;
-  const when = flag(flags, 'when');
-  if (when !== undefined) {
-    if (!failures) throw new Error(`--when is for a failures alert; ${overdue ? 'an overdue' : 'a silence'} alert takes --for.`);
-    if (when === 'true' || !when.trim()) throw new Error('--when needs the rule over the window\'s counts: --when "failed >= 5 and share > 0.5".');
-    intent.when = when;
-  }
-  if (forRaw !== undefined) intent.windowSec = parseDuration(forRaw);
-  if (name !== undefined && name.trim()) intent.name = name.trim();
-  if (destinations.length) intent.destinations = destinations;
-  return intent;
 }
 
 const windowDays = (w: string): string => (/^\d+d$/.test(w) ? `${w.slice(0, -1)} days` : w);
@@ -746,7 +515,7 @@ export interface GroupSet {
 /** A group's monitors in a few lines: the sentence, how many, and what was left out or failed. */
 export function groupSetLines(r: GroupSet, group: string): string[] {
   const made = r.created ? r.created.length : r.monitors ?? 0;
-  const lines = [r.sentence ?? DASH, `${r.created ? 'Created' : 'Would create'} ${plural(made, 'monitor')} in ${group}, one on each contract that has it.`];
+  const lines = [r.sentence ?? DASH, `${r.created ? 'Created' : 'Would create'} ${plural(made, 'alert')} in ${group}, one on each contract that has it.`];
   const skipped = r.skipped ?? [];
   const leftOut = r.skippedCount ?? skipped.length;
   if (leftOut) lines.push(`Left out ${plural(leftOut, 'contract')} that ${leftOut === 1 ? 'does' : 'do'} not have it.`);
@@ -755,60 +524,6 @@ export function groupSetLines(r: GroupSet, group: string): string[] {
   for (const [reason, names] of byReason) if (!reason.startsWith('no ') || reason === 'no ABI known') lines.push(`  ${reason}: ${names.join(', ')}`);
   for (const f of r.failed ?? []) lines.push(`  failed ${f.contract} — ${f.error}`);
   return lines;
-}
-
-/** Several events in one call: one monitor (or one group set) per event, made side by side, one line each. */
-async function addSeveralEvents(flags: ParsedFlags, events: string[]): Promise<Array<{ event: string; result?: CreatedFromIntent | GroupSet; error?: string }>> {
-  const base = buildIntent(flags);
-  const auth = requireAuth();
-  const outcomes = await Promise.all(
-    events.map(async (event) => {
-      const intent: MonitorIntent = { ...base, event, ...(base.name ? { name: `${base.name} · ${event}` } : {}) };
-      try {
-        const result = await runTool<CreatedFromIntent | GroupSet>(auth, 'create_monitor', { ...intent, ...(intent.group ? { confirmMany: true } : {}) });
-        return { event, result };
-      } catch (err) {
-        return { event, error: err instanceof Error ? err.message : String(err) };
-      }
-    }),
-  );
-  // nothing made: each event's reason once, as the error, rather than a line each and then the first one again
-  if (outcomes.every((o) => o.error)) {
-    const reasons = Array.from(new Set(outcomes.map((o) => o.error)));
-    throw new Error(reasons.length === 1 ? String(reasons[0]) : outcomes.map((o) => `${o.event}: ${o.error}`).join('\n'));
-  }
-  for (const o of outcomes) {
-    if (o.error) console.log(`${o.event}: not created — ${o.error}`);
-    else if (base.group) {
-      const set = o.result as GroupSet;
-      const extra = groupSetLines(set, base.group).slice(2);
-      console.log(`${o.event}: ${plural(set.created?.length ?? 0, 'monitor')}${set.skippedCount ? ` · left out ${fmtInt(set.skippedCount)}` : ''}`);
-      for (const line of extra.filter((l) => l.startsWith('  '))) console.log(line);
-    } else {
-      const one = o.result as CreatedFromIntent;
-      console.log(`${o.event}: created "${one.monitor.name}" (${one.monitor.id}) — ${one.sentence}`);
-    }
-  }
-  return outcomes;
-}
-
-async function addMonitorFromIntent(flags: ParsedFlags): Promise<CreatedFromIntent | GroupSet | Array<{ event: string; result?: CreatedFromIntent | GroupSet; error?: string }>> {
-  const events = flagAll(flags, 'event').filter((e) => e !== 'true');
-  if (events.length > 1) return await addSeveralEvents(flags, events);
-  const intent = buildIntent(flags);
-  if (intent.group) {
-    // the CLI acts on purpose: the server's many-at-once check is for chat, so it is passed here
-    const set = await runTool<GroupSet>(requireAuth(), 'create_monitor', { ...intent, confirmMany: true });
-    for (const line of groupSetLines(set, intent.group)) console.log(line);
-    return set;
-  }
-  const created = await runTool<CreatedFromIntent>(requireAuth(), 'create_monitor', { ...intent });
-  console.log(created.sentence);
-  // saving replays nothing; an older server may still send a backtest, shown when it does
-  if (created.backtest) for (const line of backtestLines(created.backtest)) console.log(line);
-  for (const note of created.notes ?? []) console.log(note);
-  console.log(`Created alert "${created.monitor.name}" (${created.monitor.id}).`);
-  return created;
 }
 
 // ── a silence monitor's sightings: the calls or emissions it counts, off the chain's record ──
@@ -898,7 +613,7 @@ export function sightingLines(inv: Invariant, watch: WatchParams, p: SightingsPa
   const quietSec = lastSeenSec != null ? Math.max(0, endSec - lastSeenSec) : null;
   const parts = [`${plural(p.total, word)} in the last ${p.range}`];
   // the count already says "none in the window"; a last sighting from before it is worth a word
-  if (lastSeenSec != null) parts.push(`last seen ${fmtSpan((now - lastSeenSec * 1000) / 1000)} ago (${fmtTime(lastSeenSec * 1000)})${p.sightings.length ? '' : ', from the monitor\'s own record'}`);
+  if (lastSeenSec != null) parts.push(`last seen ${fmtSpan((now - lastSeenSec * 1000) / 1000)} ago (${fmtTime(lastSeenSec * 1000)})${p.sightings.length ? '' : ', from the alert\'s own record'}`);
   if (quietSec != null) parts.push(`quiet ${fmtSpan(quietSec)}${watch.windowSec > 0 && quietSec > watch.windowSec ? ' (over the window)' : ''}`);
   if (!p.capped && p.sightings.length) {
     let longest = endSec - p.sightings[p.sightings.length - 1].s;
@@ -933,7 +648,7 @@ export function sightingLines(inv: Invariant, watch: WatchParams, p: SightingsPa
 
 async function sightingsSubcommand(args: string[]): Promise<SightingsPayload> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'monitor (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'alert (name or id)');
   const range = parseRange(flags, SIGHTING_RANGES, '24h');
   const limit = limitFlag(flags, 50, 2000);
   const auth = requireAuth();
@@ -970,7 +685,7 @@ async function sightingsSubcommand(args: string[]): Promise<SightingsPayload> {
 
 async function showMonitor(args: string[]): Promise<Invariant> {
   const flags = parseFlags(args);
-  const ref = requirePositional(flags._ as string[], 0, 'monitor (id or name)');
+  const ref = requirePositional(flags._ as string[], 0, 'alert (name or id)');
   const range = parseRange(flags, SIGHTING_RANGES, '24h');
   const auth = requireAuth();
   const found = await resolveMonitor(auth, ref);
@@ -1021,64 +736,37 @@ async function showMonitor(args: string[]): Promise<Invariant> {
     }
     if (excluded.length) console.log(`  excluded: ${excluded.join(', ')}`);
   }
+  // the app's History: each time it alerted, newest first, when its message went out and its status: something
+  // happening is Sent; a condition met is Alerting until it clears, then Cleared (no acknowledging since 2026-12-03)
   const incidents = invariant.incidents ?? [];
-  console.log(`  episodes: ${incidents.length}${incidents.length ? ' (newest first)' : ''}`);
+  const event = monitorTrigger(invariant) === 'event';
+  // the route sends its newest 50 (api/mainnet/invariants/[id]): a full read may be short of the whole count
+  console.log(`  alerted: ${incidents.length >= 50 ? 'at least ' : ''}${plural(incidents.length, 'time')}${incidents.length > 10 ? ' (the newest 10)' : incidents.length ? ' (newest first)' : ''}`);
   for (const inc of incidents.slice(0, 10)) {
-    const state = inc.resolvedAt ? `resolved ${inc.resolvedAt}` : 'OPEN';
-    console.log(`    ${inc.id}  ${inc.peakLevel.padEnd(7)} opened ${inc.openedAt}  ${state}${inc.ackedAt ? '  acked' : ''}`);
+    const state = event || inc.kind === 'fired' ? 'Sent' : inc.resolvedAt ? `Cleared ${inc.resolvedAt}` : 'Alerting';
+    console.log(`    ${inc.id}  ${inc.notifiedAt ?? inc.openedAt}  ${state}`);
   }
   return invariant;
 }
 
-async function patchMonitor(args: string[], action: 'rename' | 'pause' | 'resume' | 'snooze' | 'unsnooze'): Promise<Invariant> {
+// renamed, paused, resumed and deleted through update_alert and delete_alert (./alerts): only the snooze is here
+async function patchMonitor(args: string[], action: 'snooze' | 'unsnooze'): Promise<Invariant> {
   const flags = parseFlags(args);
   const positional = flags._ as string[];
-  const ref = requirePositional(positional, 0, 'monitor (id or name)');
+  const ref = requirePositional(positional, 0, 'alert (name or id)');
   const auth = requireAuth();
   const existing = await resolveMonitor(auth, ref);
 
   let body: Record<string, unknown>;
-  switch (action) {
-    case 'rename': {
-      const name = positional.slice(1).join(' ').trim();
-      if (!name) throw new Error('Missing required name');
-      body = { name };
-      break;
-    }
-    case 'pause':
-      body = { enabled: false };
-      break;
-    case 'resume':
-      body = { enabled: true };
-      break;
-    case 'snooze': {
-      const until = parseUntil(requirePositional(positional, 1, 'duration (30m, 2h, 1d) or ISO date'));
-      if (until <= new Date()) throw new Error('The snooze must end in the future');
-      body = { snoozedUntil: until.toISOString() };
-      break;
-    }
-    case 'unsnooze':
-      body = { snoozedUntil: null };
-      break;
-  }
+  if (action === 'snooze') {
+    const until = parseUntil(requirePositional(positional, 1, 'duration (30m, 2h, 1d) or ISO date'));
+    if (until <= new Date()) throw new Error('The snooze must end in the future');
+    body = { snoozedUntil: until.toISOString() };
+  } else body = { snoozedUntil: null };
 
   const { invariant } = await apiRequest<{ invariant: Invariant }>(auth, 'PATCH', `/api/mainnet/invariants/${existing.id}`, body);
-  switch (action) {
-    case 'rename':
-      console.log(`Renamed ${existing.id} to "${invariant.name}".`);
-      break;
-    case 'pause':
-      console.log(`Paused "${invariant.name}" — it stops evaluating (you won't hear it recover either).`);
-      break;
-    case 'resume':
-      console.log(`Resumed "${invariant.name}" — warming up until the next reading.`);
-      break;
-    case 'snooze':
-      console.log(`Snoozed "${invariant.name}" until ${invariant.snoozedUntil} — still evaluates, pages nobody.`);
-      break;
-    case 'unsnooze':
-      console.log(`Unsnoozed "${invariant.name}".`);
-  }
+  if (action === 'snooze') console.log(`Snoozed "${invariant.name}" until ${invariant.snoozedUntil} — still evaluates, pages nobody.`);
+  else console.log(`Unsnoozed "${invariant.name}".`);
   return invariant;
 }
 
@@ -1088,7 +776,7 @@ async function patchMonitor(args: string[], action: 'rename' | 'pause' | 'resume
 async function excludeSubcommand(args: string[], exclude: boolean): Promise<Invariant> {
   const flags = parseFlags(args);
   const positional = flags._ as string[];
-  const ref = requirePositional(positional, 0, 'default monitor (control-change, dependency-failure or revert-spike)');
+  const ref = requirePositional(positional, 0, 'default alert (control-change, dependency-failure or revert-spike)');
   const address = requirePositional(positional, 1, 'contract address');
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error(`contract address must be a 0x address (got: ${address})`);
   const auth = requireAuth();
@@ -1111,33 +799,4 @@ async function excludeSubcommand(args: string[], exclude: boolean): Promise<Inva
   });
   console.log(exclude ? `Excluded ${shortHex(address)} on chain ${chainId} from ${invariant.name}.` : `${invariant.name} covers ${shortHex(address)} on chain ${chainId} again.`);
   return invariant;
-}
-
-async function deleteMonitor(args: string[]): Promise<{ ok: true; id: string; ids: string[] } | void> {
-  const flags = parseFlags(args);
-  const refs = flags._ as string[];
-  requirePositional(refs, 0, 'monitor (id or name)');
-  const auth = requireAuth();
-  // every ref resolved against one listing: the ones that match are deleted, the rest are named after with a failing
-  // exit (2026-10-22: one stale id among forty-seven used to delete none of them). A shared name is never guessed at.
-  const { invariants } = await apiRequest<{ invariants: Invariant[] }>(auth, 'GET', '/api/mainnet/invariants');
-  const all = invariants ?? [];
-  const targets: Invariant[] = [];
-  const missed: string[] = [];
-  for (const ref of refs) {
-    const byId = all.find((m) => m.id === ref);
-    const lower = ref.trim().toLowerCase();
-    const byName = byId ? [byId] : all.filter((m) => m.name.toLowerCase() === lower || slugOf(m.name) === lower);
-    if (byName.length === 1) targets.push(byName[0]);
-    else missed.push(byName.length > 1 ? `${byName.length} monitors are named "${ref}", use an id: ${byName.map((m) => m.id).join(', ')}` : `no monitor matches "${ref}"`);
-  }
-  const ids: string[] = [];
-  for (const m of targets) {
-    if (ids.includes(m.id)) continue;
-    await apiRequest(auth, 'DELETE', `/api/mainnet/invariants/${m.id}`);
-    console.log(`Deleted monitor "${m.name}" (${m.id}) and its episode history.`);
-    ids.push(m.id);
-  }
-  if (missed.length > 0) throw new Error(`${ids.length > 0 ? `Deleted ${plural(ids.length, 'monitor')}; not deleted: ` : 'Nothing was deleted: '}${missed.join('; ')} (run \`contract-dev notify --type alert\` to list them).`);
-  return { ok: true, id: ids[0], ids };
 }

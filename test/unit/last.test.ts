@@ -53,12 +53,12 @@ describe('--last <duration>: how far back, one word for every question and table
 
     it('table create --last 30d reaches back 30 days over the rows it keeps, and built on a table asks its last days', async () => {
         const calls = mockApi({
-            'POST /api/mainnet/tools/define_data': () => ok({ name: 'X' }),
-            'POST /api/mainnet/tools/query_data': () => ok({ rows: [], matched: 0, returned: 0, saved: { id: 'q1' } }),
+            'POST /api/mainnet/tools/create_table': () => ok({ name: 'X' }),
+            'POST /api/mainnet/tools/query_table': () => ok({ rows: [], matched: 0, returned: 0, saved: { id: 'q1' } }),
         });
         await run(['table', 'create', 'X', '--on', 'Router', '--each', 'Swap', '--last', '30d']);
-        expect(calls[0].body.input).toMatchObject({ name: 'X', contract: 'Router', events: ['Swap'], history: 30, table: { title: 'X', days: 30 } });
+        expect(calls[0].body.input).toMatchObject({ name: 'X', contract: 'Router', each: ['Swap'], history: 30, question: { days: 30 } });
         await run(['table', 'create', 'Top wallets', '--on', 'table:X', '--last', '1w', '--by', 'wallet', '--sum', '{USD}']);
-        expect(calls[1].body.input).toMatchObject({ data: 'X', days: 7, save: { title: 'Top wallets' } });
+        expect(calls[1].body.input).toMatchObject({ table: 'X', days: 7, save: { title: 'Top wallets' } });
     });
 });

@@ -6,13 +6,14 @@
 // finish rule, a fold of events per row) one row per thing an event announces, over its whole life, its columns read
 // live; alone, one row per event, asked again while the table is open. The flags of the two older ways (`--opens`,
 // `--from`, `--group`, `--contract`) are refused with the word that replaced them; underneath, rewriteTableArgs still
-// hands the two tools (create_table, define_data and the query's save) the shapes they take.
+// hands create_table (and the query's save) the shapes they take.
 // list, show (a table's counts, findings and endings by period, rows per status, how long rows take, the biggest and
 // newest rows, one row by id; or its rows, asked now), update (rename or describe it; set when rows finish, put it on
 // or take it off the page) and delete. Every table takes a description: a sentence or two saying what it shows.
 // --json hands back the tool's own result.
 import { statusesFrom } from './_status';
 import { parseFlags, flag, flagAll, requirePositional, type ParsedFlags } from './_args';
+import { pinCommand, pinMade, takePin } from './overview';
 import { lastDays, lastFlag } from '../last';
 import { definitionFrom, parseFormulaCall } from './eventMetric';
 import { apiRequest, requireAuth } from '../credentials';
@@ -20,37 +21,40 @@ import { runTool } from '../tools';
 import { chainFlag, limitFlag } from '../data';
 import { printResult, columnsTable, type BreakdownColumn } from './_print';
 import { clausesFromFlags, printRows, queryCommand, savedLine } from './query';
+import { showHelp } from './_help';
+import { fmtInt, table } from '../view';
 
 const HELP = `contract-dev table — everything on the Tables page
 
-One grammar, the same words as a metric: --on says what the table is on (a contract or wallet, tag:<group>,
+One grammar, the same words as a metric: --on says what the table is on (a contract or wallet, group:<group>,
 workspace, or table:"<other>" to build on it); --each <Event> says what a row is. A table is made from events, or
 built on a table that is. What you ask for decides how it is kept. With --id (and a read --column, --formula,
 --finished, --count or --sum per row) it is a STATE table: one row per thing that event announces, alive while the
 thing is, its columns read live and its events added up, over its whole life. Alone it is an ACTIVITY table: one
 row per event, asked again each time it is opened. You never pick a kind.
 
-  contract-dev table create "Loans" --on tag:markets --each LoanOpened --id loanId --column "Owed=accountDebt(id())" --finished "seen(LoanClosed)"
-  contract-dev table create "Big swaps" --on tag:pools --each Swap --where "usd(abs(amount0), token0()) > 10000"
+  contract-dev table create "Loans" --on group:markets --each LoanOpened --id loanId --column "Owed=accountDebt(id())" --finished "seen(LoanClosed)"
+  contract-dev table create "Big swaps" --on group:pools --each Swap --where "usd(abs(amount0), token0()) > 10000"
   contract-dev table create "Swaps" --on 0x8366a39CC670B4001A1121B8F6A443A643e40951 --chain 4663 --each Swap --where "id in Pools"
   contract-dev table create "Whales" --on table:"Big swaps" --by wallet --top 10
 
 Usage:
-  contract-dev table create "<name>" --on <contract|tag:<group>> --each <Event> [--id <field>]
+  contract-dev table create "<name>" --on <contract|group:<group>> --each <Event> [--id <field>[,<field>…]]
                               [--column "<Label>=<view>(<args>)[.<output>][; on 0x… | {Column} | id()][; token <token>][; show usd][; decimals <n>]"]…
-                              [--count "<Event>[:<Label>] [on <field>] [from <contract>] [by <field>] [where <field> == {Column}] [last <window>]"]…
-                              [--sum "<Event>.<field>[:<Label>] [on <field>] [from <contract>] [by <field>] [where <field> == {Column}] [token <token> [show usd] | decimals <n>] [last <window>]"]…
-                              [--sum '<column>:<Label> from table:"<table of events>" [on <field>] last <window>']… [--count '<Label> from table:"<table>" last <window>']…
+                              [--count "<Label>=<Event> [on <field>] [from <contract>] [by <field>] [where <field> == {Column}] [last <window>]"]…
+                              [--sum "<Label>=<Event>.<field> [on <field>] [from <contract>] [by <field>] [where <field> == {Column}] [token <token> [show usd] | decimals <n>] [last <window>]"]…
+                              [--sum '<Label>=<column> from table:"<table of events>" [on <field>] last <window>']… [--count '<Label>=from table:"<table>" last <window>']…
                               [--formula "<Label>=<expr>[; call <name>=<call>]…[; token <token>][; show usd]"]…
                               [--status "<Label>: <Opt>=<rule>; <Opt>=<rule>; <Opt>"]… [--finished "<rule>"] [--closes <Event>|list]
                               [--event "<Event>.<field> [from <contract>]"]… [--closes-on <field>] [--id-shown date|number]
-                              [--found-label "<word>"] [--row-name "<template>"] [--detail "<Column>, <Column>…"]
+                              [--found-label "<word>"] [--sort "<Column>[ asc]" | newest | oldest]
+                              [--row-name "<template>"] [--row-page] [--detail "<Column>, <Column>…"]
                               [--hidden] [--description "<sentence>"]
                                                       One row per thing the event announces (withdrawal rounds, loans,
                                                       requests, pools a registry lists), over its whole life: its history
                                                       is read now and kept up to date. --id names the event's field that is
                                                       the row's id
-  contract-dev table create "<name>" --on <contract|tag:<group>> --each <Event> [--each …]
+  contract-dev table create "<name>" --on <contract|group:<group>> --each <Event> [--each …]
                               [--field "<name>=<expr>[ on <Event>]"]… [--read "<name>=<call>"]… [--pair "<Event> [on <field>]"]…
                               [--keep <param>[,<param>…] | --keep all] [--last <n>d] [--column <name>]… [--detail <name>]…
                               [--status "<Label>: <Opt>=<rule>; <Opt>"]… [--description "<sentence>"] [the query's flags]
@@ -78,7 +82,7 @@ Usage:
                                                       (contract-dev table list names them). The flags are contract-dev
                                                       query's (--where, --by, --measure, --having, --breakdown, --sort,
                                                       --last…)
-  contract-dev table list [--on tag:<group> | --on <contract>]
+  contract-dev table list [--on group:<group> | --on <contract>]
                                                       Every table, hidden ones too: the tables over rows the workspace
                                                       keeps, then each table of things with its rule for a row, the events
                                                       it watches, when a row finishes, rows active and finished
@@ -99,15 +103,16 @@ Usage:
                               [--column "<Label>=<view>(<args>)…"]… [--count "…"]… [--sum "…"]…
                               [--token "<Label>=<token> [show usd]"]… [--event "<Event>.<field> [from <contract>]"]…
                               [--finished "<rule>" | --never-finishes] [--found-label "<word>"] [--row-name "<template>"]
+                              [--sort "<Column>[ asc]" | newest | oldest] [--row-page | --no-row-page]
                               [--detail "<Column>, <Column>…"] [--show | --hide]
                                                       Rename or describe it (--description "" removes it), add status or
                                                       formula columns or replace their rules (by label), set when its rows
                                                       finish, put a hidden table on the Tables page, or take one off. A
                                                       table of events or of kept rows takes --name and --description
-  contract-dev table delete <table>                   Remove it (its rows, their tracked values and its monitors go with it)
+  contract-dev table delete <table>                   Remove it (its rows and its alerts go with it)
 
 --opens, --from, --group and --contract are gone (5.0.0): --each <Event> --id <field>, --on table:"<name>",
---on tag:<group> and --on <contract> say the same. --rows is gone too: transactions, transfers, wallets and the other
+--on group:<group> and --on <contract> say the same. --rows is gone too: transactions, transfers, wallets and the other
 lists the platform keeps are asked with contract-dev query, and a table is made from events.
 
 --description "<sentence>" on any table: a sentence or two saying what it shows, beside it on the Tables page and at the
@@ -128,21 +133,35 @@ row's id where that is an address ("; on id()": a factory's pools). The view is 
 declares it.
 A count or a sum takes "last <window>" (24h, 7d, 30d) to cover a window back from now in place of the whole history;
 from table:"<table of events>" adds up that table's rows per row of this one, its column for a sum:
---sum 'feeusd:Fees 7d from table:"Swaps" last 7d'. Each keeps a metric of the table's own, off the Metrics page.
+--sum 'Fees 7d=feeusd from table:"Swaps" last 7d'. Each keeps a metric of the table's own, off the Metrics page.
 Every number column keeps its value per row and day: a row's page charts them, a formula reads an earlier one with
 ago({Deposits}, 7d), and table show <table> --row <id|name> --last 30d reads them back.
---detail names the columns shown on a row's own page and not in the table, by label: --detail "Hook, Token 0, Token 1,
-Registered". Every column is made the same way; this only says where it shows. A row of the table opens its page: the
-table's columns, these, and what each column split with "by" breaks into. Keep the table to what is compared across
-rows. On update it replaces the list; --detail "" puts every column back in the table.
---found-label names the column saying when each row was found: by itself it is the opening event's past tense
-(PoolRegistered: Registered, LoanOpened: Opened), else First seen. Give one only when that word is wrong.
+--row-page gives each row a page of its own, opened from the table: its columns as a list, each number column's
+history day by day, what each column split with "by" breaks into, and the row's own rows from each table of events
+that points at this one (a pool's swaps). With none a row opens nothing: ask for one where a row has more to show than
+its line in the table (a pool, a loan), and leave it out where the page would only say the row again (a token's
+holders). On update --no-row-page takes it away.
+--detail names the columns shown on that page and not in the table, by label: --detail "Hook, Token 0, Token 1,
+Registered". Naming any asks for the row page too. Every column is made the same way; this only says where it shows.
+Keep the table to what is compared across rows. On update it replaces the list; --detail "" puts every column back in
+the table.
+A table of things shows the columns its command names and nothing else. --found-label "<word>" adds the column saying
+when each row was found, under that header ("Registered", "Opened", "First received"); with none there is no such
+column. On update --found-label "" takes it out.
+--sort says how the table opens: --sort "Balance" orders its rows by that column, largest first ("Balance asc" for
+smallest first); --sort newest or --sort oldest goes by when its rows were found. With none it opens newest first.
+Say it whenever the table is a ranking: a token's holders by balance are
+  contract-dev table create "Holders" --on <token> --each Transfer --id to --column "Balance=balanceOf(id()); token <token>" --sort "Balance"
+On update --sort "" goes back to newest first.
 --hidden makes a table to answer a question: it stays off the Tables page and is removed 7 days after it was last
 read. --count and --sum add columns: how many of an event each row got, or the sum of one of its fields, matched on
-the row's id. After Event[.field][:Label] come its clauses, each once, in any order:
-  on <field>       the event's field that holds the row id, when more than one could; nothing is matched by name
+the row's id. Each is "<Label>=<Event>[.<field>]" (the label first, as on a users group: --count "Queued=WithdrawalQueued";
+the older "<Event>[.<field>]:<Label>" is still read), then its clauses, each once, in any order:
+  on <field>       the event's field that holds the row id, when more than one could; nothing is matched by name.
+                   For a row id of several fields, each in the id's order joined with a plus (on to+id); two columns
+                   may read one event by different fields (a transfer in on to+id, out on from+id)
   from <contract>  the contract that emits the event, when it is not the row's own: a watched contract's name or 0x
-                   address (--count "Bribed:Incentives on poolId from Voter incentives"); quote a name that holds a
+                   address (--count "Incentives=Bribed on poolId from Voter incentives"); quote a name that holds a
                    clause word (from "Fee on transfer"). The event is matched to the row with the same id
   by <field>       the event's field the column is split by (by token, by from): the row opens onto its parts;
                    several joined by commas keep one part per set of values (by tickLower,tickUpper: a price range).
@@ -155,6 +174,11 @@ the row's id. After Event[.field][:Label] come its clauses, each once, in any or
                    column is then split by that token, each part in its own token, and totals in dollars
   show usd         dollars at the current price (with a token)
   decimals <n>     scales a plain number
+--id owner,rangeId: a row no one field names goes by several fields of the opening event together, up to three (a
+liquidity position is its owner and its range). Every event that reaches such a row says where each field sits, in
+the id's order joined with a plus (--event "Staked.owner+rangeId", on to+id), a read takes them by name
+(--column "Shares=balanceOf(:owner, :rangeId)"; left out, each argument takes the one field that fits it), and the zero
+address in a field of the id names no row (a mint's sender, a burn's receiver). --last columns are not kept on it.
 An event a rule names is stated the same way with --event "<Event>.<field>" (and "… from <contract>" when another
 contract emits it), and --closes-on <field> does it for --closes. Nothing is assumed about what a number is: an amount is
 a token amount only when you say which token. A
@@ -170,7 +194,7 @@ A call's arguments may name the row's own cells, {Label}, and the formula's othe
 takes: a position kept under its trader, market and index is read with all three (the Open positions example).
 
 Examples:
-  contract-dev table create "Top integrators" --on tag:"DZap Routers" \\
+  contract-dev table create "Top integrators" --on group:"DZap Routers" \\
     --each DZapTokenSwapped --each DZapBatchTokenSwapped --each BridgeStarted --each CctpBridgeTransferStarted \\
     --pair "DZapBridgeStarted on transactionId" \\
     --field "vol=usd(swapInfo.fromAmount, swapInfo.fromToken) on DZapTokenSwapped" \\
@@ -181,7 +205,7 @@ Examples:
     --by integrator --measure swaps='count where {Event} == "DZapTokenSwapped" or {Event} == "DZapBatchTokenSwapped"' \\
     --measure bridges='count where {Event} == "BridgeStarted" or {Event} == "CctpBridgeTransferStarted"' --measure volume="sum(vol)" \\
     --sort volume --breakdown chain
-  contract-dev table create "Swaps, 30 days" --on tag:"DZap Routers" --each DZapTokenSwapped --each DZapBatchTokenSwapped --last 30d \\
+  contract-dev table create "Swaps, 30 days" --on group:"DZap Routers" --each DZapTokenSwapped --each DZapBatchTokenSwapped --last 30d \\
     --description "Every swap through the DZap routers over 30 days, newest first; a batch opens onto its swaps" \\
     --field "fromToken=swapInfo.fromToken" --field "toToken=swapInfo.toToken" \\
     --field "amountIn=amount(swapInfo.fromAmount, swapInfo.fromToken)" --field "amountOut=amount(swapInfo.returnToAmount, swapInfo.toToken)" \\
@@ -194,10 +218,10 @@ Examples:
   contract-dev table create "Swaps over $10k" --on table:"Swaps, 30 days" --where "dollars > 10000"
   contract-dev table update "Top integrators" --description "Volume, swaps, bridges and wallets per integrator over 90 days"
   contract-dev table list
-  contract-dev table create "Withdrawal rounds" --on tag:"Wildcat markets" --each WithdrawalBatchCreated --closes WithdrawalBatchClosed --count "WithdrawalQueued:Queued on expiry" --hidden
-  contract-dev table create "Withdrawal rounds" --on tag:"Wildcat markets" --each WithdrawalBatchCreated --id-shown date \\
-    --sum "WithdrawalQueued.normalizedAmount:Requested on expiry token asset()" \\
-    --sum "WithdrawalBatchPayment.normalizedAmountPaid:Paid on expiry token asset()" \\
+  contract-dev table create "Withdrawal rounds" --on group:"Wildcat markets" --each WithdrawalBatchCreated --closes WithdrawalBatchClosed --count "Queued=WithdrawalQueued on expiry" --hidden
+  contract-dev table create "Withdrawal rounds" --on group:"Wildcat markets" --each WithdrawalBatchCreated --id-shown date \\
+    --sum "Requested=WithdrawalQueued.normalizedAmount on expiry token asset()" \\
+    --sum "Paid=WithdrawalBatchPayment.normalizedAmountPaid on expiry token asset()" \\
     --event WithdrawalBatchExpired.expiry \\
     --formula "Outstanding=max({Requested} - {Paid}, 0); token asset(); show usd" \\
     --status "Stage: Expired=latest(WithdrawalBatchExpired); Paying=seen(WithdrawalBatchPayment); Queued" \\
@@ -209,7 +233,13 @@ Examples:
     --formula "Index=first(TradeInitialAccFeesStoredV2.index)" \\
     --formula "Collateral=c; call c=getOpenTrade(address,uint16,uint8).collateral on 0xccd5…66e7 with {Trader}, {Pair}, {Index} decimals 6"
   contract-dev table create "Pools" --on "Pool registry" --each PoolRegistered --id id \\
-    --sum "Bribed.amount:Incentives on poolId from Voter incentives token token"
+    --sum "Incentives=Bribed.amount on poolId from Voter incentives token token"
+  contract-dev table create "Liquidity positions" --on group:"Fables hooks" --each Deposited --id owner,rangeId \\
+    --sum "Received=Transfer.amount on to+id" --sum "Sent=Transfer.amount on from+id" \\
+    --formula "Liquidity={Received} - {Sent}" --finished "{Liquidity} <= 0" \\
+    --event Staked.owner+rangeId --event Unstaked.owner+rangeId \\
+    --formula "Staked=sum(Staked.shares) - sum(Unstaked.shares)" \\
+    --column "Token 0=rangeKey(:rangeId).currency0" --detail "Received, Sent"
   contract-dev table show "Withdrawal rounds" --by week --among done
   contract-dev table show "Withdrawal rounds" --row 2026-10-13
 `;
@@ -225,8 +255,18 @@ export async function tableCommand(args: string[]): Promise<unknown> {
     case 'describe':
       return await showTable(rest);
     case 'create':
-    case 'add':
-      return await createTable(rest);
+    case 'add': {
+      // --pin puts the table it makes on the overview, its top rows
+      const { args: createArgs, pin } = takePin(rest);
+      const made = await createTable(createArgs);
+      const name = (parseFlags(createArgs)._ as string[])[0];
+      if (pin && made != null && name) await pinMade('table', name, pin);
+      return made;
+    }
+    case 'pin':
+      return await pinCommand('table', rest);
+    case 'unpin':
+      return await pinCommand('table', rest, true);
     case 'update':
     case 'rename':
       return await updateTable(rest, sub === 'rename');
@@ -237,7 +277,7 @@ export async function tableCommand(args: string[]): Promise<unknown> {
     case 'help':
     case '-h':
     case '--help':
-      console.log(HELP);
+      showHelp(HELP);
       return;
     case undefined:
       return await listTables([]);
@@ -251,7 +291,7 @@ export async function tableCommand(args: string[]): Promise<unknown> {
 const OLD_FLAGS: Record<string, string> = {
   opens: '--each <Event> --id <field> (the event that announces a row, and its field that names it)',
   from: '--on table:"<name>" for another table\'s rows, or --each <Event> for a row per event',
-  group: '--on tag:<group>',
+  group: '--on group:<group>',
   contract: '--on <contract>',
   days: '--last <n>d',
 };
@@ -265,11 +305,11 @@ export function refuseOldFlags(args: string[], names: string[] = Object.keys(OLD
   }
 }
 
-/** `--on <what>` on list and show: a group as tag:<group>, else a contract (name or 0x). */
+/** `--on <what>` on list and show: a group as group:<group>, else a contract (name or 0x). */
 function onScope(flags: ParsedFlags, what: string, opts: { group: boolean }): Record<string, unknown> {
   const on = flag(flags, 'on');
   if (on === undefined) return {};
-  if (on === 'true' || !on.trim()) throw new Error(`--on says which: ${opts.group ? 'tag:<group> or ' : ''}a contract's name or 0x address.`);
+  if (on === 'true' || !on.trim()) throw new Error(`--on says which: ${opts.group ? 'group:<group> or ' : ''}a contract's name or 0x address.`);
   const m = /^(tag|group):\s*(.+)$/i.exec(on.trim());
   const chainId = chainFlag(flags);
   if (m) {
@@ -335,11 +375,11 @@ const ROWS_GONE =
 /** `table create "<name>" --on table:"<name>" …` (rewritten to --from): the question asked of that table's rows (or a metric's records) through `query` and kept as a table, asked again while it is open. */
 async function createLiveTable(args: string[]): Promise<unknown> {
   const name = args[0];
-  if (!name || name.startsWith('--')) throw new Error('Name the table first: contract-dev table create "<name>" --on <what> --each <Event> ….');
+  if (!name || name.startsWith('--')) throw new Error('Missing the table\'s name: contract-dev table create "<name>" --on <what> --each <Event> ….');
   const rest = args.slice(1);
   const at = rest.findIndex((a) => a === '--from' || a.startsWith('--from='));
   const from = (rest[at].startsWith('--from=') ? rest[at].slice('--from='.length) : rest[at + 1] ?? '').trim();
-  if (!from || from.startsWith('--')) throw new Error('Say what the rows are: --each <Event> (a row per event), or --on table:"<name>" (another table\'s rows or a metric\'s records: contract-dev table list).');
+  if (!from || from.startsWith('--')) throw new Error('Missing --each or --on table:"<name>" (what the rows are): --each <Event> (a row per event), or --on table:"<name>" (another table\'s rows or a metric\'s records: contract-dev table list).');
   const remaining = rest.filter((_, i) => i !== at && !(i === at + 1 && !rest[at].startsWith('--from=')));
   // the table's own words, not the question's: taken out before the rest is asked
   const description = descriptionFlag(parseFlags(remaining));
@@ -354,7 +394,7 @@ async function createLiveTable(args: string[]): Promise<unknown> {
     if (others.some((a) => a === f || a.startsWith(`${f}=`)))
       throw new Error(`${f === '--opens' ? '--id' : f} is for a table whose rows are things an event announces (--each <Event> --id <field>); a table built on another takes the query's flags (contract-dev query help).`);
   if (events) return createEventsTable(name, kept, description, hidden);
-  return queryCommand(['data', from, ...kept], { live: name, ...(description ? { description } : {}), ...(hidden ? { hidden: true } : {}) });
+  return queryCommand(['table', from, ...kept], { live: name, ...(description ? { description } : {}), ...(hidden ? { hidden: true } : {}) });
 }
 
 /** The flags that say what the rows are (the data kept underneath); every other flag is the question asked of them. */
@@ -379,14 +419,14 @@ function withoutFlags(args: string[], names: string[]): string[] {
 
 /**
  * `table create "<name>" --on <what> --each <E> [--field …] [the query's flags]` (rewritten to --from events; 2026-10-27): one step.
- * The events are kept as rows of the table's own (define_data: off the Metrics page, named after the
+ * The events are kept as rows of the table's own (create_table with each: off the Metrics page, named after the
  * table, deleted with it), then the question is asked of them by id and kept as the table. --where, --by, --measure
  * and the rest are the question, in the table language over the fields; the per-event figures are --field.
  */
 async function createEventsTable(name: string, args: string[], description?: string, hidden = false): Promise<unknown> {
   const flags = parseFlags(args);
   for (const k of ['value', 'aggregate', 'unit', 'split', 'line'])
-    if (flag(flags, k) !== undefined) throw new Error(`--${k} makes a metric (contract-dev metric define); a table keeps the events as rows and adds them up with --by and --measure.`);
+    if (flag(flags, k) !== undefined) throw new Error(`--${k} makes a metric (contract-dev metric create); a table keeps the events as rows and adds them up with --by and --measure.`);
   const definition = definitionFrom(flags);
   // the question's --where is over the rows (the table language); nothing here filters the events as they are kept,
   // except a --where that only says which ones: "<indexed field> in <Table>" (id in Pools) keeps the events whose field
@@ -398,22 +438,25 @@ async function createEventsTable(name: string, args: string[], description?: str
   if (narrows) definition.where = where;
   if (!definition.events) throw new Error('--each names what each row is: contract-dev table create "<name>" --on <what> --each <Event> [--field "vol=usd(amount, token)"] [--by … --measure …].');
   const scope = scopeInput(flags);
-  if (!scope.group && !scope.contract) throw new Error('Say whose events: --on <contract> or --on tag:<group>.');
+  if (!scope.group && !scope.contract) throw new Error('Say whose events: --on <contract> or --on group:<group>.');
   // --last reaches back over the rows kept, in whole days, and is the question's window too
   const last = lastFlag(flags);
   const days = last === undefined ? undefined : lastDays(last, 'The rows of a table of events');
   if (days !== undefined && definition.history === undefined) definition.history = days;
   // one call (2026-10-30): the rows and the table together, the server keeping nothing when the question is refused
-  // (until then this chained define_data and a query, and a failed column check left the rows behind under the name)
+  // (until then this chained two calls, and a failed column check left the rows behind under the name)
   const question = parseFlags(withoutFlags(args, narrows ? [...EVENTS_DATA_FLAGS, 'where'] : EVENTS_DATA_FLAGS));
-  const table: Record<string, unknown> = { title: name, ...(description ? { description } : {}), ...(hidden ? { listed: false } : {}), ...clausesFromFlags(question) };
+  // what the table shows of the rows: the question asked of them and kept (create_table's `question`)
+  const asked: Record<string, unknown> = { ...clausesFromFlags(question) };
   // the columns a listing shows, in order, and the lines a row opens onto (as contract-dev query takes them)
   const columns = flagAll(question, 'column').flatMap((c) => String(c).split(',')).map((c) => c.trim()).filter(Boolean);
-  if (columns.length > 0) table.columns = columns;
+  if (columns.length > 0) asked.columns = columns;
   const detail = flagAll(question, 'detail').flatMap((c) => String(c).split(',')).map((c) => c.trim()).filter(Boolean);
-  if (detail.length > 0) table.detail = detail;
-  if (days !== undefined) table.days = days;
-  const r = (await runTool<Record<string, unknown>>(requireAuth(), 'define_data', { name, ...scope, ...definition, table })) as Record<string, unknown> | undefined;
+  if (detail.length > 0) asked.detail = detail;
+  if (days !== undefined) asked.days = days;
+  // create_table makes a table any of three ways; `each` (the events a row is) makes this one
+  const { events: each, ...rows } = definition as Record<string, unknown>;
+  const r = (await runTool<Record<string, unknown>>(requireAuth(), 'create_table', { name, ...scope, each, ...rows, ...(description ? { description } : {}), ...(hidden ? { listed: false } : {}), question: asked })) as Record<string, unknown> | undefined;
   // never the rows so far (Theo, 2026-10-27): the table is indexing until every row is in
   if (r?.filling) console.log(`Indexing the events in the background; its rows show once every one is in (contract-dev table show "${name}").`);
   const kept = savedLine(r);
@@ -422,7 +465,7 @@ async function createEventsTable(name: string, args: string[], description?: str
 }
 
 async function listTables(args: string[]): Promise<unknown> {
-  if (HELP_WORDS.includes(args[0])) return void console.log(HELP);
+  if (HELP_WORDS.includes(args[0])) return void showHelp(HELP);
   refuseOldFlags(args, ['group', 'contract']);
   const flags = parseFlags(args);
   const auth = requireAuth();
@@ -432,7 +475,14 @@ async function listTables(args: string[]): Promise<unknown> {
   const [result, live] = await Promise.all([runTool<Record<string, unknown>>(auth, 'list_tables', scope), scoped ? Promise.resolve([]) : liveTables(auth)]);
   if (live.length > 0) {
     console.log(`Tables over rows the workspace keeps (${live.length})`);
-    for (const line of columnsTable(['Id', 'Name', 'Rows', 'Link', 'Description'], live.map((t) => [t.id, t.title, String(t.rows), t.url, t.description ?? '—']))) console.log(line);
+    for (const line of table(live, [
+      { header: 'Id', value: (t) => t.id },
+      { header: 'Name', value: (t) => t.title },
+      { header: 'Rows', value: (t) => fmtInt(t.rows), align: 'right' },
+      { header: 'Link', value: (t) => t.url },
+      { header: 'Description', value: (t) => t.description ?? '', max: 80 },
+    ]))
+      console.log(line);
     console.log('');
     // the counts that follow are of the tables of things: said so, since "Tables: 0" under the list above read as a contradiction (2026-10-27)
     console.log('Tables of things inside contracts (one row per id, over its life)');
@@ -474,11 +524,11 @@ async function showLive(auth: ReturnType<typeof requireAuth>, found: LiveTable, 
 }
 
 async function showTable(args: string[]): Promise<unknown> {
-  if (!args.length || HELP_WORDS.includes(args[0])) return void console.log(HELP);
+  if (!args.length || HELP_WORDS.includes(args[0])) return void showHelp(HELP);
   refuseOldFlags(args, ['group', 'contract']);
   const flags = parseFlags(args);
   const table = (flags._ as string[]).join(' ').trim();
-  if (!table) throw new Error('Name the table (contract-dev table list shows them).');
+  if (!table) throw new Error('Missing the table (name or id): contract-dev table list shows them.');
   const auth = requireAuth();
   const live = await findLive(auth, table);
   if (live) return showLive(auth, live, flag(flags, 'limit') !== undefined ? limitFlag(flags, 1, 5_000) : 25);
@@ -504,12 +554,12 @@ async function showTable(args: string[]): Promise<unknown> {
   return result;
 }
 
-/** `table delete <table>`: the table by id or name (hidden ones too), then the server's DELETE, which takes its rows, their tracked values and its monitors with it. */
+/** `table delete <table>`: the table by id or name (hidden ones too), then the server's DELETE, which takes its rows and its alerts with it. */
 async function deleteTable(args: string[]): Promise<{ ok: true; id: string }> {
-  if (!args.length || HELP_WORDS.includes(args[0])) return void console.log(HELP) as never;
+  if (!args.length || HELP_WORDS.includes(args[0])) return void showHelp(HELP) as never;
   const flags = parseFlags(args);
   const ref = (flags._ as string[]).join(' ').trim();
-  if (!ref) throw new Error('Name the table to delete (contract-dev table list shows them).');
+  if (!ref) throw new Error('Missing the table to delete (name or id): contract-dev table list shows them.');
   const auth = requireAuth();
   const listed = await runTool<{ rows?: Array<{ id: string; name: string }> }>(auth, 'list_tables', {});
   const rows = listed.rows ?? [];
@@ -525,7 +575,7 @@ async function deleteTable(args: string[]): Promise<{ ok: true; id: string }> {
     return { ok: true, id: live.id };
   }
   await apiRequest(auth, 'DELETE', `/api/console/tables/${table.id}`);
-  console.log(`Deleted table "${table.name}" (${table.id}): its rows, their tracked values and its monitors.`);
+  console.log(`Deleted table "${table.name}" (${table.id}), with its rows and its alerts.`);
   return { ok: true, id: table.id };
 }
 
@@ -632,8 +682,9 @@ export function columnClauses(whole: string, what: string, allowed: readonly Cla
     said(word);
     if (word === 'on' || word === 'by') {
       // by may join several fields, comma-separated with no spaces: by tickLower,tickUpper (one part per price range)
-      const ok = word === 'by' ? /^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*){0,3}$/ : /^[A-Za-z_][A-Za-z0-9_]*$/;
-      if (!ok.test(value)) throw new Error(`${what}: ${word} takes ${word === 'by' ? 'one of the event\'s fields, or up to four joined by commas,' : 'one of the event\'s fields,'} like ${word} ${word === 'on' ? 'expiry' : 'token or by tickLower,tickUpper'} (got: ${value})`);
+      // on may join the fields of a row id that is several together, with a plus: on to+id (a position's owner and range)
+      const ok = word === 'by' ? /^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*){0,3}$/ : /^[A-Za-z_][A-Za-z0-9_]*(\+[A-Za-z_][A-Za-z0-9_]*){0,2}$/;
+      if (!ok.test(value)) throw new Error(`${what}: ${word} takes ${word === 'by' ? 'one of the event\'s fields, or up to four joined by commas,' : 'one of the event\'s fields (or, for a row id of several fields, up to three joined by a plus),'} like ${word} ${word === 'on' ? 'expiry or to+id' : 'token or by tickLower,tickUpper'} (got: ${value})`);
       out[word] = value;
     } else if (word === 'from') out.from = value;
     else if (word === 'token') out.token = TOKEN_FIELD.test(value) && value !== 'self' ? value : tokenRef(value, what, true);
@@ -657,8 +708,19 @@ export function columnClauses(whole: string, what: string, allowed: readonly Cla
  * `--count "WithdrawalQueued:Queued on expiry"` and `--sum "WithdrawalQueued.normalizedAmount:Queued amount token asset()"`
  * as the tool's columns. From another contract, matched on the row's id: `--count "Bribed:Incentives on poolId from
  * Voter incentives"`. Split by a field, the row opening onto its parts: `… by token`. In the token the event's own
- * field names, totalled in dollars: `--sum "Bribed.amount:Incentives on poolId from Voter incentives token token"`.
+ * field names, totalled in dollars: `--sum "Incentives=Bribed.amount on poolId from Voter incentives token token"`.
  */
+/**
+ * `Label=…` (2026-12-01): the column's label first, the way every column of a users group and every --column and
+ * --formula is written, so one grammar reads everywhere: --count "Queued=WithdrawalQueued on expiry", --sum
+ * "Fees 7d=feeusd from table:Swaps last 7d". The older `Event[.field]:Label …` is still read. An `==` (a where clause)
+ * is never the label's `=`.
+ */
+export function labelled(whole: string): { label: string | null; body: string } {
+  const m = /^\s*("[^"]+"|[^=":]+?)\s*=(?!=)\s*([\s\S]+)$/.exec(whole);
+  return m ? { label: m[1].replace(/^"(.*)"$/, '$1').trim(), body: m[2].trim() } : { label: null, body: whole };
+}
+
 export function columnsFrom(flags: ParsedFlags): Record<string, unknown>[] {
   const split = (raw: string): [string, string | null] => {
     const at = raw.indexOf(':');
@@ -672,35 +734,59 @@ export function columnsFrom(flags: ParsedFlags): Record<string, unknown>[] {
     if (fromTable(from) && !last) throw new Error(`${what}: from table: adds up a table's rows over a window; say last 7d (or 24h, 30d).`);
   };
   for (const whole of flagAll(flags, 'count')) {
-    const { rest: raw, on, from, by, where, last } = columnClauses(whole, '--count', ['on', 'from', 'by', 'last']);
+    const { label: named, body } = labelled(whole);
+    // a body that starts with a clause (Swaps 7d=from table:Swaps last 7d) is read behind a stand-in that is dropped
+    const { rest: spaced, on, from, by, where, last } = columnClauses(`_ ${body}`, '--count', ['on', 'from', 'by', 'last']);
+    const raw = spaced.replace(/^_\s*/, '').trim();
     windowOnly('--count', by, where, last, from);
     if (fromTable(from)) {
-      // --count 'Swaps 7d from table:"Swaps" last 7d': what stands first is the column's label
-      const label = raw.replace(/^:/, '').trim();
+      // --count 'Swaps 7d=from table:Swaps last 7d' (or the older 'Swaps 7d from table:"Swaps" last 7d'): the label
+      const label = named ?? raw.replace(/^:/, '').trim();
       if (!label) throw new Error('--count from a table takes the column\'s label first: --count \'Swaps 7d from table:"Swaps" last 7d\'.');
       out.push({ label, fold: 'count', from, last, ...(on ? { on } : {}) });
       continue;
     }
-    const [event, label] = split(raw);
-    if (!event) throw new Error('--count takes an event name, like --count WithdrawalQueued.');
+    const [event, label] = named ? [raw, named] : split(raw);
+    if (!event) throw new Error('--count takes an event name, like --count "Queued=WithdrawalQueued".');
     out.push({ label: label ?? `${event} count`, event, fold: 'count', ...(on ? { on } : {}), ...(from ? { from } : {}), ...(by ? { by } : {}), ...(where ? { where } : {}), ...(last ? { last } : {}) });
   }
   for (const whole of flagAll(flags, 'sum')) {
     // `… token asset() show usd` or `… decimals 18`: what the amount is, only as stated; left out, the plain number
-    const { rest, on, from, by, where, last, ...amount } = columnClauses(whole, '--sum');
+    const { label: named, body } = labelled(whole);
+    const { rest: spaced, on, from, by, where, last, ...amount } = columnClauses(`_ ${body}`, '--sum');
+    const rest = spaced.replace(/^_\s*/, '').trim();
     windowOnly('--sum', by, where, last, from);
-    const [ref, label] = split(rest);
+    const [ref, label] = named ? [rest, named] : split(rest);
     if (fromTable(from)) {
-      // --sum 'feeusd:Fees 7d from table:"Swaps" last 7d': one of that table's columns, added up per row
-      if (!ref || ref.includes('.')) throw new Error('--sum from a table takes one of its columns: --sum \'feeusd:Fees 7d from table:"Swaps" last 7d\'.');
+      // --sum 'Fees 7d=feeusd from table:Swaps last 7d': one of that table's columns, added up per row
+      if (!ref || ref.includes('.')) throw new Error('--sum from a table takes one of its columns: --sum "Fees 7d=feeusd from table:Swaps last 7d".');
       out.push({ label: label ?? ref, field: ref, fold: 'sum', from, last, ...(on ? { on } : {}) });
       continue;
     }
     const dot = ref.lastIndexOf('.');
-    if (dot <= 0 || dot === ref.length - 1) throw new Error('--sum takes Event.field, like --sum WithdrawalQueued.normalizedAmount.');
+    if (dot <= 0 || dot === ref.length - 1) throw new Error('--sum takes Label=Event.field, like --sum "Requested=WithdrawalQueued.normalizedAmount".');
     out.push({ label: label ?? `${ref.slice(dot + 1)}`, event: ref.slice(0, dot), field: ref.slice(dot + 1), fold: 'sum', ...(on ? { on } : {}), ...(from ? { from } : {}), ...(by ? { by } : {}), ...(where ? { where } : {}), ...(last ? { last } : {}), ...amount });
   }
   return out;
+}
+
+/**
+ * A table's --count, --sum and --column columns in the order the command names them (2026-11-25): a table shows its
+ * columns as typed, where they used to come all counts, then all sums, then all reads. Formula and status columns
+ * follow them, each kind in its own order.
+ */
+export function columnsAsTyped(args: string[], flags: ParsedFlags): Record<string, unknown>[] {
+  const folded = columnsFrom(flags);
+  const counts = flagAll(flags, 'count').length;
+  // each flag makes one column, the counts first: so each kind is a queue in its own typed order
+  const queues: Record<string, Record<string, unknown>[]> = { count: folded.slice(0, counts), sum: folded.slice(counts), column: readColumnsFrom(flags) };
+  const out: Record<string, unknown>[] = [];
+  for (const a of args) {
+    const name = a.startsWith('--') ? a.slice(2).split('=')[0] : null;
+    const next = name ? queues[name]?.shift() : undefined;
+    if (next) out.push(next);
+  }
+  return [...out, ...queues.count, ...queues.sum, ...queues.column];
 }
 
 /** The arguments inside a call's parentheses, split on the commas at its own depth. */
@@ -772,7 +858,7 @@ function eventsFrom(flags: ParsedFlags): string[] {
 }
 
 async function createTable(args: string[]): Promise<unknown> {
-  if (!args.length || HELP_WORDS.includes(args[0])) return void console.log(HELP);
+  if (!args.length || HELP_WORDS.includes(args[0])) return void showHelp(HELP);
   // the one grammar: the older flags are refused as typed, then the words are handed on in the shapes the tools take
   refuseOldFlags(args);
   args = rewriteTableArgs(args);
@@ -780,7 +866,7 @@ async function createTable(args: string[]): Promise<unknown> {
   const flags = parseFlags(args);
   const name = requirePositional(flags._ as string[], 0, 'name');
   const opens = flag(flags, 'opens');
-  if (!opens) throw new Error('Say what a row is: --each <Event> for a row per event (swaps, deposits; with --id <field>, a row per thing the event announces, read live over its life), or --on table:"<name>" to build on another table (contract-dev table help).');
+  if (!opens) throw new Error('Missing --each or --on table:"<name>" (what a row is): --each <Event> for a row per event (swaps, deposits; with --id <field>, a row per thing the event announces, read live over its life), or --on table:"<name>" to build on another table (contract-dev table help).');
   const input: Record<string, unknown> = { name, opens, ...scopeInput(flags) };
   for (const key of ['closes', 'id', 'closesOn', 'finished'] as const) {
     const v = flag(flags, key);
@@ -794,7 +880,7 @@ async function createTable(args: string[]): Promise<unknown> {
   if (statuses.length > 0) input.statuses = statuses;
   const formulas = formulasFrom(flags);
   if (formulas.length > 0) input.formulas = formulas;
-  const columns = [...columnsFrom(flags), ...readColumnsFrom(flags)];
+  const columns = columnsAsTyped(args, flags);
   if (columns.length > 0) input.columns = columns;
   if (flag(flags, 'hidden') !== undefined) input.listed = false;
   const description = descriptionFlag(flags);
@@ -807,6 +893,9 @@ async function createTable(args: string[]): Promise<unknown> {
   }
   const foundLabel = foundLabelFlag(flags);
   if (foundLabel) input.foundLabel = foundLabel;
+  const sort = sortFlag(flags);
+  if (sort) input.sort = sort;
+  if (flag(flags, 'row-page') !== undefined) input.rowPage = true;
   const rowName = rowNameFlag(flags);
   if (rowName) input.rowName = rowName;
   const detail = detailFlag(flags);
@@ -817,7 +906,7 @@ async function createTable(args: string[]): Promise<unknown> {
 }
 
 async function updateTable(args: string[], renaming: boolean): Promise<unknown> {
-  if (!args.length || HELP_WORDS.includes(args[0])) return void console.log(HELP);
+  if (!args.length || HELP_WORDS.includes(args[0])) return void showHelp(HELP);
   const flags = parseFlags(args);
   const positional = flags._ as string[];
   const table = requirePositional(positional, 0, 'table');
@@ -846,14 +935,20 @@ async function updateTable(args: string[], renaming: boolean): Promise<unknown> 
     return { column, token: token ? tokenRef(token, '--token') : '', ...(shown ? { show: shown } : {}) };
   });
   const foundLabel = foundLabelFlag(flags, true);
+  const sort = sortFlag(flags, true);
+  // --row-page gives the table's rows a page of their own, --no-row-page takes it away
+  const pageOn = flag(flags, 'row-page') !== undefined;
+  const pageOff = flag(flags, 'no-row-page') !== undefined;
+  if (pageOn && pageOff) throw new Error('Pick one: --row-page or --no-row-page.');
+  const rowPage = pageOn ? true : pageOff ? false : undefined;
   const rowName = rowNameFlag(flags, true);
   const detail = detailFlag(flags, true);
   // --count and --sum add event columns to a table that has rows already (2026-11-17), as table create takes them
   // and --column adds a read on each row (2026-11-19), on the row's own contract, another, or an address the row holds
-  const columns = [...columnsFrom(flags), ...readColumnsFrom(flags)];
+  const columns = columnsAsTyped(args, flags);
   if (show && hide) throw new Error('Pick one: --show or --hide.');
-  if (!name && description === undefined && !show && !hide && finished === undefined && !never && statuses.length === 0 && formulas.length === 0 && tokens.length === 0 && events.length === 0 && columns.length === 0 && foundLabel === undefined && rowName === undefined && detail === undefined)
-    throw new Error('Nothing to change: pass --name "<name>", --description "<sentence>", --column …, --count …, --sum …, --status …, --formula …, --token …, --finished "<rule>", --never-finishes, --found-label "<word>", --row-name "<template>", --detail "<columns>", --show or --hide.');
+  if (!name && description === undefined && !show && !hide && finished === undefined && !never && statuses.length === 0 && formulas.length === 0 && tokens.length === 0 && events.length === 0 && columns.length === 0 && foundLabel === undefined && sort === undefined && rowPage === undefined && rowName === undefined && detail === undefined)
+    throw new Error('Nothing to change: pass --name "<name>", --description "<sentence>", --column …, --count …, --sum …, --status …, --formula …, --token …, --finished "<rule>", --never-finishes, --found-label "<word>", --sort "<column>", --row-name "<template>", --row-page, --no-row-page, --detail "<columns>", --show or --hide.');
   const input: Record<string, unknown> = {
     table,
     ...(name ? { name } : {}),
@@ -866,6 +961,8 @@ async function updateTable(args: string[], renaming: boolean): Promise<unknown> 
     ...(finished !== undefined ? { finished } : never ? { finished: '' } : {}),
     ...(show ? { listed: true } : hide ? { listed: false } : {}),
     ...(foundLabel !== undefined ? { foundLabel } : {}),
+    ...(sort !== undefined ? { sort } : {}),
+    ...(rowPage !== undefined ? { rowPage } : {}),
     ...(rowName !== undefined ? { rowName } : {}),
     ...(detail !== undefined ? { detail } : {}),
   };
@@ -918,14 +1015,25 @@ function rowNameFlag(flags: ParsedFlags, emptyClears = false): string | undefine
   return text;
 }
 
-/** --found-label "<word>": the header of the column saying when a row was found ("Registered"); on update "" goes back to the event's own word. */
+/** --found-label "<word>": puts the column saying when a row was found in the table, under that header ("Registered"); on update "" takes it out. */
 function foundLabelFlag(flags: ParsedFlags, emptyClears = false): string | undefined {
   const raw = flag(flags, 'found-label');
   if (raw === undefined) return undefined;
-  if (raw === 'true') throw new Error('--found-label takes a word for when each row was found: --found-label "Registered"' + (emptyClears ? ', or --found-label "" for the event\'s own word.' : '.'));
+  if (raw === 'true') throw new Error('--found-label takes a word for when each row was found: --found-label "Registered"' + (emptyClears ? ', or --found-label "" to take the column out.' : '.'));
   const text = raw.trim();
   if (!text && !emptyClears) throw new Error('--found-label takes a word, like "Registered".');
   if (text.length > 24) throw new Error(`--found-label holds 24 characters (got ${text.length}).`);
+  return text;
+}
+
+/** --sort "<Column>[ asc]" | newest | oldest: how a table of things opens; on update "" goes back to newest first. The server reads the words against the table's columns. */
+function sortFlag(flags: ParsedFlags, emptyClears = false): string | undefined {
+  const raw = flag(flags, 'sort');
+  if (raw === undefined) return undefined;
+  if (raw === 'true') throw new Error('--sort takes a column, largest first (--sort "Balance", or "Balance asc"), or newest or oldest' + (emptyClears ? '; --sort "" goes back to newest first.' : '.'));
+  const text = raw.trim();
+  if (!text && !emptyClears) throw new Error('--sort takes a column, like "Balance", or newest or oldest.');
+  if (text.length > 140) throw new Error(`--sort holds 140 characters (got ${text.length}).`);
   return text;
 }
 
@@ -956,7 +1064,7 @@ export function rewriteTableArgs(args: string[]): string[] {
   // decides alone (2026-11-09: `--each Swap --status …` or `--column trader` made a table of things out of swaps,
   // silently); a --column that reads something, "Owed=accountDebt(id())", is one's
   // --count and --sum are its event columns, and with --by the measure a table of events folds by
-  const stateWords = ['id', 'finished', 'closes', 'closes-on', 'formula', 'id-shown', 'found-label', 'row-name', ...(has('by') ? [] : ['count', 'sum'])];
+  const stateWords = ['id', 'finished', 'closes', 'closes-on', 'formula', 'id-shown', 'found-label', 'row-name', 'row-page', ...(has('by') ? [] : ['count', 'sum'])];
   const values = (f: string) => args.flatMap((a, i) => (a === `--${f}` ? [args[i + 1] ?? ''] : a.startsWith(`--${f}=`) ? [a.slice(f.length + 3)] : []));
   const state = stateWords.some(has) || values('column').some((v) => v.includes('='));
   let each: string | null = null;
@@ -967,7 +1075,7 @@ export function rewriteTableArgs(args: string[]): string[] {
     const v = (): string | undefined => (a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[++i]);
     if (name === 'on') {
       const w = v();
-      if (w === undefined || w.startsWith('--')) throw new Error('--on says what the table is on: a contract or wallet, tag:<group>, workspace, or table:"<other>".');
+      if (w === undefined || w.startsWith('--')) throw new Error('--on says what the table is on: a contract or wallet, group:<group>, workspace, or table:"<other>".');
       const m = /^(tag|group|table):\s*(.+)$/i.exec(w);
       if (/^(workspace|all)$/i.test(w)) continue;
       if (m && m[1].toLowerCase() === 'table') out.push('--from', m[2].trim().replace(/^"(.*)"$/, '$1'));
@@ -991,7 +1099,7 @@ export function rewriteTableArgs(args: string[]): string[] {
   return out;
 }
 
-/** The table a create answered with: one over kept rows (the query's save, or define_data's table: store live) or one of things (create_table: store item). */
+/** The table a create answered with: one over kept rows (the query's save, or create_table with each: store live) or one of things (create_table: store item). */
 export function savedTable(result: unknown): { id: string; store: 'live' | 'item' } | null {
   const o = (result ?? {}) as { saved?: { id?: unknown }; table?: { saved?: { id?: unknown }; id?: unknown } };
   const live = o.saved?.id ?? o.table?.saved?.id;

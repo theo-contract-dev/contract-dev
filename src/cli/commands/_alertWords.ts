@@ -1,7 +1,7 @@
 // THE WORDS AN ALERT WEARS (2026-11-08), the same two lines the app's alert page puts first in its rail:
 // its TYPE — an Activity alert sends a message each time something happens, a Condition alert sends
 // when its condition is met and the all-clear when it clears — and its TRIGGER, the specific kind
-// (Event, Metric threshold, Gone quiet…). One module, so `notify show`, a report's and a monitor's
+// (Event, Metric threshold, Gone quiet…). One module, so `alert show`, a report's and a monitor's
 // `show` print the same words as the page. "Metric", never "value": a condition reads any metric,
 // state or activity, listed or made for the alert alone.
 

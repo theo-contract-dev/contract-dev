@@ -1,3 +1,4 @@
+import { goneCommand } from './gone';
 import { readFileSync } from 'node:fs';
 import { showContract } from './inspect';
 import { parseFlags, flag, requirePositional, type ParsedFlags } from './_args';
@@ -5,22 +6,23 @@ import { requireChain } from '../data';
 import { apiRequest, requireAuth, ResolvedAuth } from '../credentials';
 import { runTool } from '../tools';
 import { aboutFlag, addToBrief, sayBrief, type BriefAdded } from '../about';
-import { fmtInt, plural } from '../view';
+import { fmtInt, plural, table } from '../view';
 import { watchWalletCommand } from './wallets';
+import { showHelp, unknownCommand } from './_help';
 
 const HELP = `contract-dev watch — watch mainnet contracts (and wallets) on your workspace's dashboard
 
 Usage:
   contract-dev watch <address> [flags]                 Watch a contract
   contract-dev watch wallet <address> [--chain <id>] [--name <label>] [--group <name>] [--about "<role>"]
-                                                       Watch a wallet — an address with no code (try: wallets help)
+                                                       Watch a wallet — an address with no code (try: wallet help)
   contract-dev watch <address>[=<name>]… [--chain <id>] [--group <name>] [--about "<role>"]
                                                        Watch several at once, each named, tagged into a group when one is named
-  contract-dev watch list [--chain <id>]               List watched contracts: chain, address, name
+  contract-dev contract [--chain <id>]                 List watched contracts: chain, address, name
   contract-dev rename <address> <name> [--chain <id>]  Rename a watched contract (clears with "")
-  contract-dev contracts set-abi <address> --abi <file> Set the ABI on a contract already watched (--clear removes it)
+  contract-dev contract set-abi <address> --abi <file> Set the ABI on a contract already watched (--clear removes it)
   contract-dev unwatch <address> [<address>…] [--chain <id>]   Stop watching one or several contracts (name or address)
-  contract-dev contracts show <address|name>          One contract at a glance: what it is, what it holds, its last 24h
+  contract-dev contract show <address|name>            One contract at a glance: what it is, what it holds, its last 24h
 
 Flags (watch <address>):
   --chain <id>     Chain the contract lives on, always said: an address is on every chain.
@@ -31,15 +33,15 @@ Flags (watch <address>):
                    writing the whole brief; a person at a terminal may leave both out.
   --name <label>   Display name. Omit to use the app's name for the address, else the
                    token's name(), else its verified name; change it later with rename.
-  --abi <file>     ABI for a contract the explorer holds no verified source for: a JSON
-                   array, or a Foundry / Hardhat artifact (out/X.sol/X.json), or \`-\` to read
-                   stdin. Names its methods, events and reverts across the app. Ignored once
-                   the contract is verified — the explorer's ABI wins. Change it later with
-                   \`contracts set-abi\`, or in the app.
+  --abi <file>     ABI for a contract the explorer holds no verified source for, or names
+                   wrongly (a diamond verified with no events): a JSON array, or a Foundry /
+                   Hardhat artifact (out/X.sol/X.json), or \`-\` to read stdin. Names its methods,
+                   events and reverts across the app. Read ahead of the explorer's ABI, which
+                   adds only what yours lacks. Change it later with \`contract set-abi\`, or in the app.
 
-Flags (contracts set-abi <address>):
+Flags (contract set-abi <address>):
   --abi <file>     The ABI to store, same two shapes as above; \`-\` reads stdin.
-  --clear          Remove the stored ABI instead, so the explorer is read again.
+  --clear          Remove the stored ABI instead; the explorer's is read without it.
   --chain <id>     Disambiguate a contract watched on several chains.
 
 Several addresses (or one with --group) go through the watch_contracts tool in one call: each is
@@ -52,8 +54,6 @@ has spaces; an address with no name takes the explorer's. --abi goes with one ad
 
 Contracts are watched per (chain, address) — \`--chain\` disambiguates one watched
 on several chains. Watched contracts appear on the home map and /contracts.
-The same commands read as nouns: contracts list · contracts add <address> ·
-contracts rename <address> <name> · contracts remove <address>.
 Requires \`contract-dev login\`.
 `;
 
@@ -169,25 +169,28 @@ export async function watchCommand(args: string[]): Promise<unknown> {
   const [sub] = args;
   switch (sub) {
     case 'wallet':
-    case 'wallets':
       return await watchWalletCommand(args.slice(1));
+    case 'wallets':
+      throw new Error(goneCommand('watch wallets', `watch wallet ${args.slice(1).join(' ') || '<address> --chain <id>'}`, 'every command is its noun, singular.'));
+    // 6.0.0: one word for each thing done to a contract. `watch <address>` starts, `unwatch` stops, `rename` names,
+    // and `contracts` lists, shows and takes an ABI; the second spellings are answered with the first
     case 'list':
-      return await listSubcommand(args.slice(1));
+      throw new Error(goneCommand('watch list', 'contract', 'the watched contracts are listed by their own word.'));
     case 'add':
-      return await addSubcommand(args.slice(1));
+      throw new Error(goneCommand('watch add', `watch ${args.slice(1).join(' ') || '<address>'}`, 'watch takes the address itself.'));
     case 'rename':
-      return await renameCommand(args.slice(1));
+      throw new Error(goneCommand('watch rename', `rename ${args.slice(1).join(' ') || '<address> <name>'}`, 'a contract is renamed with rename.'));
     case 'set-abi':
     case 'abi':
-      return await setAbiCommand(args.slice(1));
+      throw new Error(goneCommand(`watch ${sub}`, `contract set-abi ${args.slice(1).join(' ') || '<address> --abi <file>'}`, 'an ABI is set under contracts.'));
     case 'remove':
     case 'rm':
-      return await unwatchCommand(args.slice(1));
+      throw new Error(goneCommand(`watch ${sub}`, `unwatch ${args.slice(1).join(' ') || '<address>'}`, 'a contract stops being watched with unwatch.'));
     case 'help':
     case '-h':
     case '--help':
     case undefined:
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
       return await addSubcommand(args);
@@ -198,8 +201,8 @@ export async function watchCommand(args: string[]): Promise<unknown> {
 // array JSON; the API validates the fragments and stores it for the org.
 //
 // `-` reads stdin, so an artifact can be piped or narrowed on the way in:
-//   contract-dev contracts set-abi 0x… --abi -        < out/Thing.sol/Thing.json
-//   jq '.abi' out/Thing.sol/Thing.json | contract-dev contracts set-abi 0x… --abi -
+//   contract-dev contract set-abi 0x… --abi -        < out/Thing.sol/Thing.json
+//   jq '.abi' out/Thing.sol/Thing.json | contract-dev contract set-abi 0x… --abi -
 // A file is the normal case. There is no flag that takes the ABI inline: a real one runs to
 // tens of KB of braces and quotes, which no shell should be asked to carry.
 function readAbiFile(file: string): string {
@@ -235,18 +238,19 @@ function readAbiFile(file: string): string {
 }
 
 /**
- * `contract-dev contracts set-abi <address> --abi <file|-> [--chain <id>] [--clear]`
+ * `contract-dev contract set-abi <address> --abi <file|-> [--chain <id>] [--clear]`
  *
  * The gap `watch --abi` left: that flag only ever applied to the call that STARTED the watch,
  * so a contract already being watched could only get an ABI through the app. This is the same
  * PATCH the app's settings panel sends.
  *
- * The explorer always wins, so this is for a contract it holds no verified source for. Setting
- * one on a verified contract is accepted and simply never read.
+ * The server reads a pasted ABI AHEAD of the explorer's, which adds only what the paste lacks
+ * (lib/map/abi getContractAbi, 2026-10-19). So this serves a contract the explorer holds no
+ * verified source for, and a verified one it names wrongly (a diamond verified with no events).
  */
 export async function setAbiCommand(args: string[]): Promise<WatchedAccount | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help' || args[0] === undefined) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -259,7 +263,7 @@ export async function setAbiCommand(args: string[]): Promise<WatchedAccount | vo
   const clear = flag(flags, 'clear') === 'true';
   const abiFile = flag(flags, 'abi');
   if (clear && abiFile) throw new Error('Pass --abi <file> or --clear, not both');
-  if (!clear && !abiFile) throw new Error('Missing --abi <file> (or - for stdin). Pass --clear to remove the ABI instead.');
+  if (!clear && !abiFile) throw new Error('Missing --abi: --abi <file> (or - for stdin), or --clear to remove the ABI.');
   // null clears the paste; the API then reads the explorer again for this contract.
   const abi = clear ? null : readAbiFile(abiFile as string);
 
@@ -312,7 +316,7 @@ async function watchMany(flags: ParsedFlags, args: string[], group: string | und
   if (addresses.length > 1 && name !== undefined) throw new Error('--name names one contract; name several where they stand: 0xabc…=Name.');
   if (name !== undefined && name !== 'true' && !named[0].name) named[0].name = name;
   const names = named.map((n) => n.name);
-  if (flag(flags, 'abi') !== undefined) throw new Error('--abi goes with one address; set it afterwards with `contract-dev contracts set-abi`.');
+  if (flag(flags, 'abi') !== undefined) throw new Error('--abi goes with one address; set it afterwards with `contract-dev contract set-abi`.');
   // the CLI is a person (or their agent) acting on purpose: the server's many-at-once check is for chat
   const r = await runTool<WatchContractsResult>(requireAuth(), 'watch_contracts', {
     chainId,
@@ -353,7 +357,7 @@ async function addSubcommand(args: string[]): Promise<(WatchedAccount & { brief?
   }
   if (detected.hasAbi === false && !abi) {
     console.log(
-      `No ABI found for ${address}. Pass --abi <artifact.json> to read its events and build tables and metrics on it, or add it later with \`contract-dev contracts set-abi ${address} --chain ${chainId} --abi <artifact.json>\`.`,
+      `No ABI found for ${address}. Pass --abi <artifact.json> to read its events and build tables and metrics on it, or add it later with \`contract-dev contract set-abi ${address} --chain ${chainId} --abi <artifact.json>\`.`,
     );
   }
 
@@ -385,13 +389,16 @@ async function listSubcommand(args: string[]): Promise<WatchedAccount[]> {
     console.log('No watched contracts.');
     return [];
   }
-  for (const account of contracts) {
-    console.log(`${String(account.chainId).padEnd(8)} ${account.address}  ${account.name ?? ''}`.trimEnd());
-  }
+  for (const line of table(contracts, [
+    { header: 'Chain', value: (a) => String(a.chainId) },
+    { header: 'Address', value: (a) => a.address },
+    { header: 'Name', value: (a) => a.name ?? '' },
+  ]))
+    console.log(line);
   return contracts;
 }
 
-// `contract-dev contracts <verb>` — the noun form of watch / rename / unwatch.
+// `contract-dev contract <verb>` — the noun form of watch / rename / unwatch.
 export async function contractsCommand(args: string[]): Promise<unknown> {
   const [sub, ...rest] = args;
   switch (sub) {
@@ -400,30 +407,28 @@ export async function contractsCommand(args: string[]): Promise<unknown> {
       return await listSubcommand(sub === undefined ? args : rest);
     case 'add':
     case 'watch':
-      return await addSubcommand(rest);
+      throw new Error(goneCommand(`contracts ${sub}`, `watch ${rest.join(' ') || '<address>'}`, 'a contract is watched with watch.'));
     case 'rename':
-      return await renameCommand(rest);
+      throw new Error(goneCommand('contract rename', `rename ${rest.join(' ') || '<address> <name>'}`, 'a contract is renamed with rename.'));
     case 'set-abi':
     case 'abi':
       return await setAbiCommand(rest);
     case 'remove':
     case 'rm':
     case 'unwatch':
-      return await unwatchCommand(rest);
+      throw new Error(goneCommand(`contracts ${sub}`, `unwatch ${rest.join(' ') || '<address>'}`, 'a contract stops being watched with unwatch.'));
     case 'show':
     case 'info':
       return await showContract(rest);
     case 'help':
     case '-h':
     case '--help':
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
       if (sub.startsWith('--')) return await listSubcommand(args);
-      if (/^0x[0-9a-fA-F]{40}$/.test(sub)) return await addSubcommand(args);
-      console.error(`Unknown contracts subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
+      if (/^0x[0-9a-fA-F]{40}$/.test(sub)) throw new Error(goneCommand('contract <address>', `watch ${args.join(' ')}`, 'a contract is watched with watch.'));
+      throw unknownCommand('contract', sub, ['list', 'show', 'set-abi']);
   }
 }
 
@@ -431,14 +436,14 @@ export async function contractsCommand(args: string[]): Promise<unknown> {
 // the name lands in the org address book too (every AccountCell in the app agrees).
 export async function renameCommand(args: string[]): Promise<WatchedAccount | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help' || args[0] === undefined) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
   const positional = flags._ as string[];
   const address = requirePositional(positional, 0, 'address');
   // "" is a legitimate value here (clear the name), so don't go through requirePositional.
-  if (positional.length < 2) throw new Error('Missing required name (pass "" to clear it)');
+  if (positional.length < 2) throw new Error('Missing the new name: contract-dev rename <address> "<name>" ("" clears it).');
   const name = positional.slice(1).join(' ').trim();
   const chainRaw = flag(flags, 'chain');
   const chainId = chainRaw === undefined ? undefined : parseChainId(chainRaw, '--chain');
@@ -455,7 +460,7 @@ export async function renameCommand(args: string[]): Promise<WatchedAccount | vo
 
 export async function unwatchCommand(args: string[]): Promise<{ ok: true; id: string; address: string; chainId: number } | void> {
   if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help' || args[0] === undefined) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -466,14 +471,14 @@ export async function unwatchCommand(args: string[]): Promise<{ ok: true; id: st
   const auth = requireAuth();
   const refs = flags._ as string[];
   if (refs.length > 1) {
-    // several at once: every name is matched before anything is removed, and their monitors and tracked values go with them
+    // several at once: every name is matched before anything is removed, and their alerts and state metrics go with them
     const r = await runTool<{ unwatched: { name: string; chainId: number; address: string; monitors: number; trackedValues: number }[]; failed: { contract: string; error: string }[] }>(auth, 'unwatch_contracts', {
       contracts: refs,
       ...(chainId !== undefined ? { chainId } : {}),
       // the person typed every name: past 25, the server asks whether they mean it, and they do (2026-10-28)
       confirmMany: true,
     });
-    for (const u of r.unwatched) console.log(`Stopped watching ${u.name} (${u.address} on chain ${u.chainId})${u.monitors || u.trackedValues ? ` · removed ${plural(u.monitors, 'monitor')} and ${plural(u.trackedValues, 'tracked value')}` : ''}.`);
+    for (const u of r.unwatched) console.log(`Stopped watching ${u.name} (${u.address} on chain ${u.chainId})${u.monitors || u.trackedValues ? ` · removed ${plural(u.monitors, 'alert')} and ${plural(u.trackedValues, 'state metric')}` : ''}.`);
     for (const f of r.failed) console.log(`${f.contract}: ${f.error}`);
     return { ok: true, id: '', address: refs.join(','), chainId: chainId ?? 0 };
   }

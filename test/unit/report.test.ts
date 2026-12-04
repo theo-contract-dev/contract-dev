@@ -28,7 +28,6 @@ const catalogue = {
     alertsOpened: entry('Alerts opened'),
 };
 const dailyRows = [{ kind: 'activeWallets' }, { kind: 'transactions' }, { kind: 'revertedShare' }, { kind: 'volumeInUsd' }, { kind: 'volumeOutUsd' }];
-const templates = { daily: { name: 'Daily report', rows: dailyRows }, weekly: { name: 'Weekly report', rows: [...dailyRows, { kind: 'alertsOpened' }] } };
 const quota = { plan: 'team', used: 1, limit: 10, columns: 'full' };
 
 const report = (over: Record<string, unknown> = {}) => ({
@@ -50,7 +49,7 @@ const report = (over: Record<string, unknown> = {}) => ({
     lastRun: { id: 'run1', status: 'sent', periodKey: '2026-10-13', trigger: 'scheduled', finishedAt: '2026-10-12T22:00:04.000Z', createdAt: '2026-10-12T22:00:00.000Z' },
     ...over,
 });
-const listOf = (reports: unknown[]) => ({ 'GET /api/mainnet/reports': () => ({ payload: { reports, catalogue, templates, quota } }) });
+const listOf = (reports: unknown[]) => ({ 'GET /api/mainnet/reports': () => ({ payload: { reports, catalogue, quota } }) });
 
 const TEXT = ['Metric            24h       Δ       7d      30d', 'Active wallets  11,804   -5.8%   42,310  158,637', 'Transactions    53,012   +6.7%  412,640 1,803,110'].join('\n');
 const sentRun = {
@@ -74,21 +73,26 @@ describe('report list', () => {
         expect(out[0]).toMatch(/^Name {2,}Scope {2,}Cadence {2,}Sends to {2,}Next send {2,}Last run$/);
         const next = fmtLocalTime(Date.parse('2026-10-13T22:00:00.000Z')).replace(/[+]/g, '\\+');
         expect(out[1]).toMatch(new RegExp(`^Daily report {2,}Workspace {2,}daily 09:00 Australia/Sydney {2,}#alerts, -100123 {2,}${next} {2,}sent$`));
-        expect(out[2]).toMatch(/^Pools weekly {2,}tag:pools {2,}weekly Friday 17:00 Europe\/London {2,}-100123 {2,}paused {2,}—$/);
+        expect(out[2]).toMatch(/^Pools weekly {2,}group:pools {2,}weekly Friday 17:00 Europe\/London {2,}-100123 {2,}paused {2,}—$/);
         expect(out[3]).toMatch(/^stETH daily {2,}Lido: stETH {2,}daily 09:00 Australia\/Sydney {2,}nobody {2,}.* {2,}failed$/);
         // the contracts are read only because a report is scoped to one; --json gets the server payload
         expect(calls.map((c) => c.path.split('?')[0])).toEqual(['/api/mainnet/reports', '/api/mainnet/accounts']);
         expect((result as any).quota).toEqual(quota);
     });
 
-    it('says so when there are none; `report` and `reports` are retired for notify', async () => {
+    it('says so when there are none; `reports` is the command, `monitor` is answered with alerts and `notify` with the line that replaced it', async () => {
         const calls = mockApi(listOf([]));
         await reportCommand(['list']);
-        expect(printed()[0]).toBe('No reports. Create one with `contract-dev notify add report --template daily --to <dest>`.');
+        expect(printed()[0]).toBe('No reports. Create one with `contract-dev report create "<name>" --row <line>… --columns 24h --to <dest>` (try: report help).');
         expect(calls.map((c) => c.path)).toEqual(['/api/mainnet/reports']);
-        await expect(run(['reports'])).rejects.toThrow('`contract-dev reports` is now `contract-dev notify`');
-        await expect(run(['report', 'create', '--template', 'daily'])).rejects.toThrow(/notify add report/);
-        await expect(run(['monitor', 'set', 'x', '--when', 'value < 1'])).rejects.toThrow(/contract-dev notify set <name>/);
+        await expect(run(['monitor', 'set', 'x', '--when', 'value < 1'])).rejects.toThrow(/contract-dev alert update <name>/);
+        await expect(run(['notify', 'add', 'report', 'Morning', '--row', 'transactions', '--columns', '24h'])).rejects.toThrow('contract-dev notify is gone (6.0.0): alerts and reports are a command each. Say: contract-dev report create Morning --row transactions --columns 24h');
+        await expect(run(['notify', 'add', 'alert', 'Large swaps', '--on', 'group:pools', '--each', 'Swap'])).rejects.toThrow('Say: contract-dev alert create "Large swaps" --on group:pools --each Swap');
+        await expect(run(['notify', '--type', 'report'])).rejects.toThrow('Say: contract-dev report');
+        await expect(run(['notify'])).rejects.toThrow('Say: contract-dev alert (the alerts) or contract-dev report (the reports)');
+        await expect(run(['notify', 'pause', 'Large swaps'])).rejects.toThrow('Say: contract-dev alert pause "Large swaps" (an alert) or contract-dev report pause "Large swaps" (a report)');
+        await expect(run(['notify', 'run', 'Daily'])).rejects.toThrow('Say: contract-dev report run Daily');
+        await expect(run(['incidents'])).rejects.toThrow(/what fired is `contract-dev alert fired`/);
     });
 });
 
@@ -165,19 +169,21 @@ describe('report create', () => {
         'POST /api/mainnet/reports': (c: any) => ({ status: 201, payload: { report: report({ ...c.body, id: 'rep9', channels: c.body.channelIds.map((id: string) => channels.find((ch) => ch.id === id)), lastRunAt: null, lastRun: null }) } }),
     };
 
-    it('--add-row keeps the template rows and appends an event metric, found by its name', async () => {
+    it('--add-row appends to the rows named: an event metric, found by its name', async () => {
         const calls = mockApi({ ...base, 'GET /api/mainnet/custom-metrics': () => ({ payload: { metrics: [{ id: 'cm1', name: 'Swap fees' }, { id: 'cm2', name: 'Outstanding withdrawals' }] } }) });
-        await reportCommand(['create', '--columns', '24h', '--template', 'daily', '--add-row', 'customMetric:swap fees']);
+        await reportCommand(['create', '--columns', '24h', '--name', 'Daily', '--row', 'transactions', '--add-row', 'customMetric:swap fees']);
         const post = calls.find((c) => c.method === 'POST')!;
-        expect(post.body.rows).toEqual([...dailyRows, { kind: 'customMetric', params: { id: 'cm1' } }]);
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--add-row', 'customMetric:Nope'])).rejects.toThrow(/No event or item metric is called "Nope"/);
+        expect(post.body.rows).toEqual([{ kind: 'transactions' }, { kind: 'customMetric', params: { id: 'cm1' } }]);
+        await expect(reportCommand(['create', '--columns', '24h', '--name', 'Daily', '--row', 'transactions', '--add-row', 'customMetric:Nope'])).rejects.toThrow(/No event or item metric is called "Nope"/);
     });
 
-    it('--template fills the name, cadence and rows; the zone defaults to this machine; --to resolves by label', async () => {
+    it('a report has only the rows it is given, daily unless a day is named; the zone defaults to this machine; --to resolves by label; --template is refused', async () => {
         const calls = mockApi(base);
-        const created = await reportCommand(['create', '--columns', '24h', '--template', 'daily', '--to', '#alerts']);
+        const created = await reportCommand(['create', '--columns', '24h', '--name', 'Daily report', ...dailyRows.flatMap((r) => ['--row', r.kind]), '--to', '#alerts']);
         const post = calls.find((c) => c.method === 'POST')!;
         expect(post.body).toEqual({ name: 'Daily report', scope: { kind: 'workspace' }, cadence: 'daily', hour: 9, timezone: machineTimeZone(), columns: ['24h'], rows: dailyRows, channelIds: ['ch2'], runNow: true });
+        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--to', '#alerts'])).rejects.toThrow('--template is gone: a report has only the lines you name.');
+        await expect(reportCommand(['create', '--columns', '24h', '--name', 'Empty', '--to', '#alerts'])).rejects.toThrow('A report has only the lines you name');
         expect((created as any).id).toBe('rep9');
         const out = printed();
         expect(out[0]).toBe('Created report "Daily report" (rep9).');
@@ -186,9 +192,9 @@ describe('report create', () => {
         expect(out[5]).toBe('  sends to:   discord_bot #alerts');
     });
 
-    it('--row replaces the template rows (event by name, tracked metric by label); tag scope; --on, --at, --tz; repeated and comma --to', async () => {
+    it('--row names each row (event by name, tracked metric by label); tag scope; --on, --at, --tz; repeated and comma --to', async () => {
         const calls = mockApi(base);
-        await reportCommand(['create', '--columns', '7d', '--template', 'weekly', '--name', 'Pools weekly', '--scope', 'tag:pools', '--row', 'transactions', '--row', 'eventCount:Swap', '--row', 'trackedMetric:Vault reserves', '--to', 'telegram', '--to', '#alerts,ch1', '--on', 'friday', '--at', '17', '--tz', 'Europe/London']);
+        await reportCommand(['create', '--columns', '7d', '--name', 'Pools weekly', '--scope', 'group:pools', '--row', 'transactions', '--row', 'eventCount:Swap', '--row', 'trackedMetric:Vault reserves', '--to', 'telegram', '--to', '#alerts,ch1', '--on', 'friday', '--at', '17', '--tz', 'Europe/London']);
         expect(calls.find((c) => c.method === 'POST')!.body).toEqual({
             name: 'Pools weekly',
             scope: { kind: 'tag', tag: 'pools' },
@@ -214,26 +220,24 @@ describe('report create', () => {
         expect(calls.filter((c) => c.method === 'POST').at(-1)!.body).toMatchObject({ scope: { kind: 'contract', chainId: 1, address: STETH.toLowerCase() }, cadence: 'daily' });
     });
 
-    it('refuses: no name or template, an unknown kind, an event without its name, a parameter where none goes, --on with a daily template, a bad hour, weekday or zone', async () => {
+    it('refuses: no name, an unknown kind, an event without its name, a parameter where none goes, --day beside --every, a bad hour, weekday or zone', async () => {
         const calls = mockApi(base);
-        await expect(reportCommand(['create', '--columns', '24h', '--row', 'transactions', '--to', 'ch1'])).rejects.toThrow(/--name, or start from --template/);
-        await expect(reportCommand(['create', '--template', 'daily', '--to', 'ch1'])).rejects.toThrow(/Say which columns the table prints: --columns 24h/);
-        await expect(reportCommand(['create', '--name', 'x', '--row', 'transactions', '--to', 'ch1'])).rejects.toThrow(/Say which columns the table prints/);
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'monthly', '--to', 'ch1'])).rejects.toThrow(/--template must be daily or weekly/);
+        await expect(reportCommand(['create', '--columns', '24h', '--row', 'transactions', '--to', 'ch1'])).rejects.toThrow(/Missing the report's name: contract-dev report create "<name>"/);
+        await expect(reportCommand(['create', '--name', 'x', '--row', 'transactions', '--to', 'ch1'])).rejects.toThrow(/Missing --columns \(which columns the table prints\)/);
         await expect(reportCommand(['create', '--columns', '24h', '--name', 'x', '--row', 'swaps', '--to', 'ch1'])).rejects.toThrow(/Unknown row kind "swaps". One of: activeWallets, transactions/);
         await expect(reportCommand(['create', '--columns', '24h', '--name', 'x', '--row', 'eventCount', '--to', 'ch1'])).rejects.toThrow(/eventCount names an event: --row eventCount:Swap/);
         await expect(reportCommand(['create', '--columns', '24h', '--name', 'x', '--row', 'transactions:all', '--to', 'ch1'])).rejects.toThrow(/transactions takes no parameter/);
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--on', 'monday', '--to', 'ch1'])).rejects.toThrow(/--on is for a weekly report/);
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--at', '24', '--to', 'ch1'])).rejects.toThrow(/--at must be an hour from 0 to 23/);
-        await expect(reportCommand(['create', '--columns', '7d', '--template', 'weekly', '--on', 'someday', '--to', 'ch1'])).rejects.toThrow(/--on must be a weekday/);
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--tz', 'Mars/Olympus', '--to', 'ch1'])).rejects.toThrow(/--tz must be an IANA zone name/);
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--to', 'slack'])).rejects.toThrow(/No alert destination matches "slack"/);
+        await expect(reportCommand(['create', '--name', 'x', '--row', 'transactions', '--every', '1h', '--columns', '1h', '--day', 'monday', '--to', 'ch1'])).rejects.toThrow(/--day is for a weekly report; --every sends on an interval instead/);
+        await expect(reportCommand(['create', '--columns', '24h', '--name', 'x', '--row', 'transactions', '--at', '24', '--to', 'ch1'])).rejects.toThrow(/--at must be an hour from 0 to 23/);
+        await expect(reportCommand(['create', '--columns', '7d', '--name', 'x', '--row', 'transactions', '--on', 'someday', '--to', 'ch1'])).rejects.toThrow(/--on must be a weekday/);
+        await expect(reportCommand(['create', '--columns', '24h', '--name', 'x', '--row', 'transactions', '--tz', 'Mars/Olympus', '--to', 'ch1'])).rejects.toThrow(/--tz must be an IANA zone name/);
+        await expect(reportCommand(['create', '--columns', '24h', '--name', 'x', '--row', 'transactions', '--to', 'slack'])).rejects.toThrow(/No alert destination matches "slack"/);
         expect(calls.some((c) => c.method === 'POST')).toBe(false);
     });
 
     it('without --to the report is created with no destination, the destinations are never read, and it says where the table shows', async () => {
         const calls = mockApi(base);
-        const created = await reportCommand(['create', '--columns', '24h', '--template', 'daily']);
+        const created = await reportCommand(['create', '--columns', '24h', '--name', 'Daily report', ...dailyRows.flatMap((r) => ['--row', r.kind])]);
         const post = calls.find((c) => c.method === 'POST')!;
         expect(post.body).toEqual({ name: 'Daily report', scope: { kind: 'workspace' }, cadence: 'daily', hour: 9, timezone: machineTimeZone(), columns: ['24h'], rows: dailyRows, channelIds: [], runNow: true });
         expect(calls.some((c) => c.path.startsWith('/api/cli/alert-channels'))).toBe(false);
@@ -246,7 +250,7 @@ describe('report create', () => {
 
     it('surfaces the server error (the plan cap) verbatim', async () => {
         mockApi({ ...base, 'POST /api/mainnet/reports': () => ({ status: 403, payload: { error: 'This workspace is on Free and has used all 1 of its reports.', code: 'UPGRADE_REQUIRED' } }) });
-        await expect(reportCommand(['create', '--columns', '24h', '--template', 'daily', '--to', 'ch1'])).rejects.toThrow(/used all 1 of its reports/);
+        await expect(reportCommand(['create', '--columns', '24h', '--name', 'Daily', '--row', 'transactions', '--to', 'ch1'])).rejects.toThrow(/used all 1 of its reports/);
     });
 
     it('weekdays by name, prefix or number', () => {
@@ -275,7 +279,7 @@ describe('report create --every / report update', () => {
 
     it('--every makes an interval report on the UTC clock; --snapshot, --only-when and a row nocompare land in the body', async () => {
         const calls = mockApi(base);
-        await reportCommand(['create', '--columns', '24h', '--every', '10m', '--name', 'Wildcat pulse', '--scope', 'tag:Wildcat markets', '--row', 'customMetric:Breached markets', '--row', 'transactions | nocompare', '--snapshot', '--only-when', '{Breached markets} > 0']);
+        await reportCommand(['create', '--columns', '24h', '--every', '10m', '--name', 'Wildcat pulse', '--scope', 'group:Wildcat markets', '--row', 'customMetric:Breached markets', '--row', 'transactions | nocompare', '--snapshot', '--only-when', '{Breached markets} > 0']);
         const post = calls.find((c) => c.method === 'POST')!;
         expect(post.body).toEqual({
             name: 'Wildcat pulse',
@@ -296,7 +300,6 @@ describe('report create --every / report update', () => {
         expect(printed()[4]).toBe('  columns:    24h');
         await expect(reportCommand(['create', '--columns', '24h', '--every', '30s', '--name', 'x', '--row', 'transactions'])).rejects.toThrow(/--every takes minutes, hours or days/);
         await expect(reportCommand(['create', '--columns', '24h', '--every', '8d', '--name', 'x', '--row', 'transactions'])).rejects.toThrow(/--every must be from 1m to 7d/);
-        await expect(reportCommand(['create', '--columns', '24h', '--every', '1h', '--template', 'daily'])).rejects.toThrow(/--every makes an interval report/);
     });
 
     it('update patches only what changes: --add-row keeps the rows, --every moves it to an interval, --always clears the condition', async () => {
@@ -315,7 +318,7 @@ describe('report create --every / report update', () => {
     });
 });
 
-describe('report preview / run / pause / resume / delete', () => {
+describe('report run / pause / resume / delete', () => {
     useEnvAuth();
 
     it('run sends now and prints the status and the table; a run the server filed as failed is an error with its reason', async () => {
@@ -375,81 +378,8 @@ describe('repeated flags and local time', () => {
     it('report create help answers with the help, not an error', async () => {
         const log = jest.spyOn(console, 'log').mockImplementation(() => {});
         await reportCommand(['create', 'help']);
-        expect(String(log.mock.calls[0][0])).toMatch(/^Reports are notifications: contract-dev notify help/);
+        expect(String(log.mock.calls[0][0])).toMatch(/^A report is made and changed with contract-dev report: contract-dev report help/);
         log.mockRestore();
-    });
-});
-
-describe('report create / preview --each', () => {
-    useEnvAuth();
-    const each = { kind: 'metricRecord', subject: 'Swap size (USD)', metricId: 'cm1', metricName: 'Swap size (USD)', when: 'value >= 10000', message: '{name(sender())} swapped {value}', digestMinutes: null };
-    const preview = { each: { days: 7, from: '2026-10-13T12:00:00Z', looked: 1689, matches: 203, samples: [{ time: '2026-10-14T12:44:23Z', text: 'alice.eth swapped $47,241', txUrl: 'https://x/tx' }] }, note: '' };
-
-    test('create --each posts the metric, condition and message, resolves --to, and previews nothing', async () => {
-        const calls = mockApi({
-            'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
-            'POST /api/mainnet/reports': () => ({ payload: { report: report({ id: 'rep9', name: 'Large swaps', cadence: 'each', rows: [], each, channels: [channels[1]] }) } }),
-        });
-        await reportCommand(['create', '--each', '--name', 'Large swaps', '--metric', 'Swap size (USD)', '--when', 'value >= 10000', '--message', '{name(sender())} swapped {value}', '--to', '#alerts']);
-        const post = calls.find((c) => c.method === 'POST' && c.path === '/api/mainnet/reports');
-        expect(post?.body).toEqual({ name: 'Large swaps', cadence: 'each', metric: 'Swap size (USD)', when: 'value >= 10000', message: '{name(sender())} swapped {value}', channelIds: ['ch2'] });
-        const out = printed();
-        expect(out.some((l) => l.includes('each time "Swap size (USD)" has a record where value >= 10000'))).toBe(true);
-        expect(out.some((l) => l.includes('It sends on every new match from now'))).toBe(true);
-        expect(calls.some((c) => c.path === '/api/mainnet/tools/preview_report')).toBe(false);
-    });
-});
-
-describe('report create --on-* / update on an each-time report', () => {
-    useEnvAuth();
-    const made = (body: Record<string, unknown>, each: Record<string, unknown>) => ({ payload: { report: report({ id: 'rep11', name: body.name, cadence: 'each', rows: [], each, channels: [] }) } });
-
-    test('--on-member posts a member trigger with its on word; --when rides along; the name comes from the subject; --digest is refused', async () => {
-        const calls = mockApi({
-            'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
-            'POST /api/mainnet/reports': (c: any) => made(c.body, { kind: 'member', subject: 'a contract leaves Wildcat markets', metricId: null, metricName: null, when: '{what} == "left"', message: c.body.message, digestMinutes: 60 }),
-        });
-        await expect(reportCommand(['create', '--on-member', 'Wildcat markets:left', '--message', 'x', '--digest', '1h'])).rejects.toThrow(/sends once per block/);
-        await reportCommand(['create', '--on-member', 'Wildcat markets:left', '--message', '{name(contract)} left {group}', '--when', '{what} == "left"']);
-        const post = calls.find((c) => c.method === 'POST' && c.path === '/api/mainnet/reports');
-        expect(post?.body).toEqual({ name: 'Each time: Wildcat markets', cadence: 'each', trigger: { kind: 'member', group: 'Wildcat markets', on: 'left' }, when: '{what} == "left"', message: '{name(contract)} left {group}', channelIds: [] });
-        const out = printed();
-        expect(out.some((l) => l.includes('each time a contract leaves Wildcat markets where {what} == "left"'))).toBe(true);
-    });
-
-    test('--on-event carries the event and --value; --on-row splits its on word; --on-call is refused (calls are not collected); one trigger at a time; no --on-monitor', async () => {
-        const calls = mockApi({
-            'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
-            'POST /api/mainnet/reports': (c: any) => made(c.body, { kind: 'metricRecord', subject: 'Swap fires', metricId: 'cm9', metricName: 'Swaps (report)', when: 'true', message: c.body.message, digestMinutes: null }),
-        });
-        await reportCommand(['create', '--on-event', 'Swap', '--value', 'usd(amount0, token0())', '--message', '{name(sender())} swapped {value}', '--name', 'Swaps']);
-        await reportCommand(['create', '--on-row', 'Loans:finished', '--message', 'Loan {id} repaid']);
-        await expect(reportCommand(['create', '--on-call', 'transfer(address,uint256)', '--scope', 'tag:pools', '--message', 'x'])).rejects.toThrow(/function call are not available/);
-        const posts = calls.filter((c) => c.method === 'POST' && c.path === '/api/mainnet/reports').map((c) => c.body);
-        expect(posts[0].trigger).toEqual({ kind: 'event', event: 'Swap', value: 'usd(amount0, token0())' });
-        expect(posts[1].trigger).toEqual({ kind: 'row', table: 'Loans', on: 'finished' });
-        expect(posts).toHaveLength(2);
-        // an alert on another alert is not made any more (2026-11-07)
-        await expect(reportCommand(['create', '--on-monitor', 'any', '--message', 'x'])).rejects.toThrow(/--on-monitor/);
-        await expect(reportCommand(['create', '--on-row', 'Loans', '--on-member', 'pools', '--message', 'x'])).rejects.toThrow(/Pass one trigger/);
-        await expect(reportCommand(['create', '--on-row', 'Loans'])).rejects.toThrow(/needs --message/);
-        await expect(reportCommand(['create', '--on-row', 'Loans', '--message', 'x', '--digest', '30m'])).rejects.toThrow(/takes no --digest/);
-    });
-
-    test('update on an each-time report patches when, message and on; --digest is refused, --no-digest takes an old one off; a schedule flag is refused', async () => {
-        const existing = report({ id: 'rep11', name: 'Repaid loans', cadence: 'each', rows: [], each: { kind: 'row', subject: 'a row finishes in Loans', metricId: null, metricName: null, when: '', message: 'Loan {id} repaid', digestMinutes: null }, channels: [] });
-        const calls = mockApi({
-            ...listOf([existing]),
-            'GET /api/cli/alert-channels': () => ({ payload: { channels } }),
-            'PATCH /api/mainnet/reports/rep11': (c: any) => ({ payload: { report: { ...existing, each: { ...(existing as any).each, when: c.body.when, message: c.body.message, digestMinutes: c.body.digestMinutes } } } }),
-        });
-        await expect(reportCommand(['update', 'Repaid loans', '--digest', '30m'])).rejects.toThrow(/takes no --digest/);
-        await reportCommand(['update', 'Repaid loans', '--when', '{Principal} > 1000', '--message', 'Loan {id} repaid: {Principal}', '--on', 'both']);
-        const patch = calls.find((c) => c.method === 'PATCH')!;
-        expect(patch.body).toEqual({ when: '{Principal} > 1000', message: 'Loan {id} repaid: {Principal}', on: 'both' });
-        await reportCommand(['update', 'Repaid loans', '--no-digest']);
-        expect(calls.filter((c) => c.method === 'PATCH')[1].body).toEqual({ digestMinutes: null });
-        await expect(reportCommand(['update', 'Repaid loans', '--every', '1h'])).rejects.toThrow(/--every is for a scheduled report/);
     });
 });
 

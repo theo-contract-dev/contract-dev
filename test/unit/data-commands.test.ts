@@ -125,7 +125,7 @@ describe('data commands', () => {
 
     it('a rate-limited key gets the server\'s words, with no retry', async () => {
         const calls = mockApi({ 'GET /api/mainnet/accounts': () => ({ status: 429, payload: { error: 'Too many requests from this API key. Retry in 39s.', code: 'RATE_LIMITED' } }) });
-        await expect(run(['contracts', 'list'])).rejects.toThrow('Too many requests from this API key. Retry in 39s.');
+        await expect(run(['contract', 'list'])).rejects.toThrow('Too many requests from this API key. Retry in 39s.');
         expect(calls).toHaveLength(1);
     });
 });

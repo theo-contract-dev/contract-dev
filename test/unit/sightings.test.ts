@@ -116,7 +116,7 @@ describe('monitor show / sightings on a silence monitor', () => {
         const p = sightings();
         mockApi({ ...base, 'GET /api/mainnet/invariants/inv9/sightings': () => ({ payload: { ...p, total: 0, sightings: [], bins: [] } }) });
         await monitorCommand(['show', 'inv9']);
-        expect(printed().find((l) => l.startsWith('  sightings:'))).toMatch(/^ {2}sightings: 0 calls in the last 24h · last seen .* ago \(2025-10-05 \d{2}:\d{2} UTC\), from the monitor's own record · quiet /);
+        expect(printed().find((l) => l.startsWith('  sightings:'))).toMatch(/^ {2}sightings: 0 calls in the last 24h · last seen .* ago \(2025-10-05 \d{2}:\d{2} UTC\), from the alert's own record · quiet /);
 
         mockApi({ ...base, 'GET /api/mainnet/invariants/inv9/sightings': () => ({ payload: { ...p, total: 5000, capped: true } }) });
         await monitorCommand(['show', 'inv9']);
@@ -152,6 +152,6 @@ describe('monitor windows (5.0.0)', () => {
         expect(parseRange(parseFlags(['x', '--last', '1w']), ['24h', '7d', '30d'], '24h')).toBe('7d');
         expect(parseRange(parseFlags(['x']), ['24h', '7d', '30d'], '24h')).toBe('24h');
         expect(() => parseRange(parseFlags(['x', '--last', '2d']), ['24h', '7d', '30d'], '24h')).toThrow(/takes 24h \(1d\), 7d \(1w\), 30d/);
-        expect(() => parseRange(parseFlags(['x', '--range', '7d']), ['24h', '7d', '30d'], '24h')).toThrow('--range is gone: say --last <window>, one of 24h, 7d, 30d (contract-dev notify help).');
+        expect(() => parseRange(parseFlags(['x', '--range', '7d']), ['24h', '7d', '30d'], '24h')).toThrow('--range is gone: say --last <window>, one of 24h, 7d, 30d (contract-dev alert help).');
     });
 });

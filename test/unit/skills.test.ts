@@ -47,7 +47,7 @@ describe('agent skill', () => {
     });
 
     it('installs into both folders the agents read, stamped with the CLI version, and says so', async () => {
-        const result: any = await run(['skills', 'install']);
+        const result: any = await run(['skill', 'install']);
         for (const dir of [claude(), agents()]) {
             expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')).toBe(fs.readFileSync(path.join(packagedSkillDir(), 'SKILL.md'), 'utf8'));
             expect(marker(dir).version).toBe(cliVersion());
@@ -99,7 +99,7 @@ describe('agent skill', () => {
 
     it('--project installs at the repository root, not the folder the shell is in', async () => {
         expect(projectRoot()).toBe(fs.realpathSync(repo));
-        await run(['skills', 'install', '--project']);
+        await run(['skill', 'install', '--project']);
         expect(fs.existsSync(path.join(repo, '.claude', 'skills', 'contract-dev', 'SKILL.md'))).toBe(true);
         expect(fs.existsSync(path.join(repo, '.agents', 'skills', 'contract-dev', 'SKILL.md'))).toBe(true);
         expect(fs.existsSync(claude())).toBe(false);
@@ -130,7 +130,7 @@ describe('agent skill', () => {
     it('status names each folder, its agents and its version', async () => {
         await skillsCommand(['status']);
         expect(lines()[0]).toMatch(/^Not installed {2,}~\/\.claude\/skills\/contract-dev {2}\(Claude Code\)$/);
-        expect(lines()[3]).toBe('Install it with: contract-dev skills install');
+        expect(lines()[3]).toBe('Install it with: contract-dev skill install');
         log.mockClear();
         installSkill();
         await skillsCommand(['status']);
@@ -155,7 +155,7 @@ describe('agent skill', () => {
 
         it('remembers a no, and from then on only says how', async () => {
             expect(await offerSkillAfterLogin({ interactive: true, ask: async () => false })).toBeNull();
-            expect(lines().pop()).toBe('Skipped. Install it any time with: contract-dev skills install');
+            expect(lines().pop()).toBe('Skipped. Install it any time with: contract-dev skill install');
             const ask = jest.fn(async () => true);
             expect(await offerSkillAfterLogin({ interactive: true, ask })).toBeNull();
             expect(ask).not.toHaveBeenCalled();

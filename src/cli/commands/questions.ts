@@ -6,6 +6,7 @@ import { requireAuth } from '../credentials';
 import { runTool } from '../tools';
 import { chainFlag, limitFlag } from '../data';
 import { printResult } from './_print';
+import { showHelp } from './_help';
 
 const HELP = `contract-dev who / read — answers the dashboard has no page for
 
@@ -38,7 +39,7 @@ function wordFlag(flags: ParsedFlags, name: string): string | undefined {
 }
 
 export async function whoCommand(args: string[]): Promise<unknown> {
-  if (!args.length || HELP_WORDS.includes(args[0])) return void console.log(HELP);
+  if (!args.length || HELP_WORDS.includes(args[0])) return void showHelp(HELP);
   const flags = parseFlags(args);
   const who = (flags._ as string[]).join(' ').trim();
   if (!who) throw new Error('Say who: an address, an ENS name or a name, like contract-dev who Wintermute.');
@@ -56,10 +57,10 @@ export async function whoCommand(args: string[]): Promise<unknown> {
 }
 
 export async function readCommand(args: string[]): Promise<unknown> {
-  if (!args.length || HELP_WORDS.includes(args[0])) return void console.log(HELP);
+  if (!args.length || HELP_WORDS.includes(args[0])) return void showHelp(HELP);
   const flags = parseFlags(args);
   const [contract, fn, ...callArgs] = flags._ as string[];
-  if (!contract || !fn) throw new Error('Say what to read: contract-dev read <contract> <function> [<arg>…], like contract-dev read stETH getTotalPooledEther.');
+  if (!contract || !fn) throw new Error('Missing the contract and function: contract-dev read <contract> <function> [<arg>…], like contract-dev read stETH getTotalPooledEther.');
   const call: Record<string, unknown> = { function: fn };
   if (callArgs.length) call.args = callArgs;
   const decimals = wordFlag(flags, 'decimals');

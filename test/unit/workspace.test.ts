@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 
 import { workspaceCommand } from '../../src/cli/commands/workspace';
-import { watchCommand } from '../../src/cli/commands/watch';
+import { contractsCommand } from '../../src/cli/commands/watch';
 
 const API_URL = 'https://test.contract.dev';
 
@@ -69,7 +69,7 @@ describe('workspace (credentials are bound to one workspace)', () => {
         expect(creds.workspaceName).toBe('DZap');
         expect(printed().some((l) => l.startsWith('Active workspace: DZap'))).toBe(true);
 
-        await watchCommand(['list']);
+        await contractsCommand([]);
         expect(accountsInit.headers.Authorization).toBe('Bearer k-dzap');
         expect(accountsInit.headers['X-Contract-Dev-Workspace']).toBeUndefined();
     });

@@ -1,6 +1,6 @@
-// ONE GRAMMAR FOR A METRIC (2026-11-07). The flags of `metric define` and the clauses of an inline
+// ONE GRAMMAR FOR A METRIC (2026-11-07). The flags of `metric create` and the clauses of an inline
 // definition (a report row "metric:<name>=on steth; call totalSupply()", an alert's --on) build the
-// same `define_metric` input, and the server decides the kind: `call` reads how things stand (a
+// same `create_metric` input, and the server decides the kind: `call` reads how things stand (a
 // STATE metric), `each` counts what happens (an ACTIVITY metric), `on table:` takes the table's.
 // The person never names the store, and never makes a metric by hand to put one in a report.
 
@@ -10,6 +10,8 @@ import { definitionFrom } from './eventMetric';
 import { chainFlag } from '../data';
 import { requireAuth } from '../credentials';
 import { runTool } from '../tools';
+import { showHelp } from './_help';
+import { table } from '../view';
 
 export const DEFINE_FLAGS = [
   'on',
@@ -35,15 +37,15 @@ export const DEFINE_FLAGS = [
   'among',
   'description',
   'hidden',
-  'preview',
 ] as const;
 
-export const DEFINE_HELP = `contract-dev metric define "<name>" --on <what> [--chain <id>] …
+export const DEFINE_HELP = `contract-dev metric create "<name>" --on <what> [--chain <id>] …
 
-What it is on (--on): a contract or wallet by its name or 0x address · tag:<group> (every member, added up)
+What it is on (--on): a contract or wallet by its name or 0x address · group:<group> (every member, added up)
 · table:"<table>" (its rows) · workspace (every watched contract). Then one of:
 
-  A STATE metric — how things stand, read every minute from now on (any address, watched or not):
+  A STATE metric — how things stand, read every minute, its earlier values read back where the chain has them
+  (any address, watched or not; a --hidden one on one contract or wallet starts now):
     --call "<read>"…  [--value "<expr>"] [--decimals <n>] [--token <t>] [--show usd] [--split contract]
       a read: "totalSupply()", "balanceOf(self) on 0xA0b8…" (a token balance; self = what the metric is on),
       "balance(self)" (the coin), "pooled=getTotalPooledEther() decimals 18", "cap=slot(self, 7)";
@@ -61,19 +63,28 @@ What it is on (--on): a contract or wallet by its name or 0x address · tag:<gro
     rows counted or summed, under the table's own where). On a table over events, --value naming one of its
     columns (or none: a count) with --split a column, contract or none adds up the rows the table keeps: no
     event is read again, and the figures always agree with the table. A formula or a --where reads the events
+    again instead, as does --aggregate latest or a table made with a --where of its own (other than "<field> in
+    <Table>"), under the table's own where.
 
-  [--description "<sentence>"]  [--hidden: off the Metrics page, made for one report or alert]  [--preview]
+  On a group's column (--on group:<group>): --column <key|label> [--aggregate sum|avg|min|max|count]
+    [--split contract|none] [--unit usd|number] [--token <t>]: a column the group's table already has, rolled
+    up into one figure over its members (sum unless said; --split contract keeps each member's line).
+    Nothing is read twice; in dollars when the column states its token, or --token names it. Read every minute,
+    its earlier values read back where the chain has them.
+
+  [--description "<sentence>"]  [--hidden: off the Metrics page, made for one report or alert]
 
 Examples:
-  contract-dev metric define "stETH supply" --on steth --call "totalSupply()"
-  contract-dev metric define "Treasury USDC" --on tag:treasury --call "balanceOf(self) on 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
-  contract-dev metric define "stETH per share" --on steth --call "pooled=getTotalPooledEther() decimals 18" \\
+  contract-dev metric create "stETH supply" --on steth --call "totalSupply()"
+  contract-dev metric create "Treasury USDC" --on group:treasury --call "balanceOf(self) on 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+  contract-dev metric create "stETH per share" --on steth --call "pooled=getTotalPooledEther() decimals 18" \\
     --call "shares=getTotalShares() decimals 18" --value "pooled / shares"
-  contract-dev metric define "Swap fees" --on tag:pools --each Swap --read "fee=fee()" --read "t0=token0()" \\
+  contract-dev metric create "Swap fees" --on group:pools --each Swap --read "fee=fee()" --read "t0=token0()" \\
     --value "usd(abs(amount0) * fee / 1000000, t0)"
-  contract-dev metric define "LP value" --on table:"Positions" --column Value
-  contract-dev metric define "Big swaps a day" --on table:"Big swaps" --aggregate count
-  contract-dev metric define "Swap fees" --on table:"Swaps" --value feeusd --split id --line "a pool"
+  contract-dev metric create "Vault assets" --on group:vaults --column assets
+  contract-dev metric create "LP value" --on table:"Positions" --column Value
+  contract-dev metric create "Big swaps a day" --on table:"Big swaps" --aggregate count
+  contract-dev metric create "Swap fees" --on table:"Swaps" --value feeusd --split id --line "a pool"
 
 The same words inline, in a report row or an alert, make the metric for it and keep it off the Metrics page:
   --row "metric:LP value=on table:Positions; column Value"     --on "metric:Supply=on steth; call totalSupply()"
@@ -109,7 +120,6 @@ export function defineInputFromFlags(name: string, flags: ParsedFlags): Record<s
     input.show = 'usd';
   }
   if (flag(flags, 'hidden') !== undefined) input.listed = false;
-  if (flag(flags, 'preview') !== undefined) input.preview = true;
   return input;
 }
 
@@ -142,16 +152,16 @@ export const CLAUSE_HELP = 'An inline metric is "<name>=<clause>; <clause>…", 
 
 const CLAUSE_WORDS = new Set<string>(DEFINE_FLAGS);
 
-/** `"on steth; call totalSupply(); hidden"` as the same flags `metric define` takes. */
+/** `"on steth; call totalSupply(); hidden"` as the same flags `metric create` takes. */
 export function clausesToArgs(text: string): string[] {
   const args: string[] = [];
   for (const clause of splitClauses(text)) {
     const m = /^([a-z-]+)(?:\s+(.*))?$/s.exec(clause);
     const word = m?.[1] ?? '';
-    if (m && Object.prototype.hasOwnProperty.call(METRIC_GONE, word)) throw new Error(`"${word}" is gone: say ${METRIC_GONE[word].replace(/--/g, '')} (contract-dev metric define help).`);
+    if (m && Object.prototype.hasOwnProperty.call(METRIC_GONE, word)) throw new Error(`"${word}" is gone: say ${METRIC_GONE[word].replace(/--/g, '')} (contract-dev metric create help).`);
     if (!m || !CLAUSE_WORDS.has(word)) throw new Error(`Unknown clause "${clause.split(/\s/)[0]}". ${CLAUSE_HELP}`);
     const rest = (m[2] ?? '').trim();
-    if (word === 'hidden' || word === 'preview') {
+    if (word === 'hidden') {
       args.push(`--${word}`);
       continue;
     }
@@ -180,7 +190,6 @@ export function defineInputFromClauses(name: string, clauses: string): Record<st
 
 export interface Defined {
   created: boolean;
-  preview?: boolean;
   metric: { id: string | null; name: string; kind: 'state' | 'activity'; source: 'tracked' | 'custom'; on: string };
   url: string | null;
   watched?: { chainId: number; address: string; name: string; kind: 'contract' | 'wallet' };
@@ -192,9 +201,8 @@ export interface Defined {
 export function definedLines(r: Defined): string[] {
   const out: string[] = [];
   if (r.watched) out.push(`Watched ${r.watched.name} (${r.watched.kind}, chain ${r.watched.chainId}) to keep its history.`);
-  if (r.preview) out.push(`Preview of ${r.metric.name}: ${r.metric.kind === 'activity' ? 'an' : 'a'} ${r.metric.kind} metric on ${r.metric.on}. Nothing saved.`);
-  else out.push(`${r.created ? 'Defined' : 'Already defined:'} ${r.metric.name} — ${r.metric.kind === 'activity' ? 'an' : 'a'} ${r.metric.kind} metric on ${r.metric.on}${r.metric.id ? ` (${r.metric.id})` : ''}.`);
-  if (r.url && !r.preview) out.push(r.url);
+  out.push(`${r.created ? 'Defined' : 'Already defined:'} ${r.metric.name} — ${r.metric.kind === 'activity' ? 'an' : 'a'} ${r.metric.kind} metric on ${r.metric.on}${r.metric.id ? ` (${r.metric.id})` : ''}.`);
+  if (r.url) out.push(r.url);
   if (r.note) out.push(r.note);
   return out;
 }
@@ -202,24 +210,40 @@ export function definedLines(r: Defined): string[] {
 /** Define a metric for a report row or an alert, off the Metrics page; the id for the thing that owns it. */
 export async function defineInline(name: string, clauses: string): Promise<{ id: string; name: string }> {
   const input = { ...defineInputFromClauses(name, clauses), listed: false };
-  delete (input as Record<string, unknown>).preview;
-  const r = await runTool<Defined>(requireAuth(), 'define_metric', input);
+  const r = await runTool<Defined>(requireAuth(), 'create_metric', input);
   for (const line of definedLines(r)) console.log(line);
   if (!r.metric.id) throw new Error(`"${name}" was not saved.`);
   return { id: r.metric.id, name };
 }
 
-/** `metric define "<name>" …` */
+const GROUP_COLUMN_AGGREGATES = ['sum', 'avg', 'min', 'max', 'count'];
+const NOT_FOR_GROUP_COLUMN = ['value', 'where', 'read', 'fixed', 'field', 'keep', 'pair', 'last', 'line', 'among', 'decimals'] as const;
+
+/** A group's column rolled up takes the roll-up's options; a flag the server would drop is refused instead. */
+function checkGroupColumn(flags: ParsedFlags, input: Record<string, unknown>): void {
+  if (input.column === 'true' || !String(input.column).trim()) throw new Error('--column names a column of the group\'s table, by key or label: --column assets (contract-dev group show <group> lists them).');
+  if (input.aggregate !== undefined && !GROUP_COLUMN_AGGREGATES.includes(String(input.aggregate))) throw new Error(`--aggregate on a group's column is sum, avg, min, max or count (got: ${String(input.aggregate)}).`);
+  if (input.split !== undefined && input.split !== 'contract' && input.split !== 'none') throw new Error(`--split on a group's column is contract (a line per member) or none (got: ${String(input.split)}).`);
+  if (input.unit !== undefined && input.unit !== 'usd' && input.unit !== 'number') throw new Error(`--unit on a group's column is usd or number (got: ${String(input.unit)}).`);
+  const extra = NOT_FOR_GROUP_COLUMN.filter((k) => flag(flags, k) !== undefined);
+  if (extra.length) throw new Error(`${extra.map((k) => `--${k}`).join(', ')} ${extra.length === 1 ? 'is' : 'are'} not for a group's column, which is rolled up as it is read: --aggregate, --split, --unit and --token shape it. A new read on every member is --call "<read>" (try: metric create help).`);
+}
+
+/** `metric create "<name>" …` */
 export async function defineMetricCommand(args: string[]): Promise<unknown> {
-  if (!args.length || ['help', '-h', '--help'].includes(args[0])) return void console.log(DEFINE_HELP);
-  refuseGoneFlags(args, METRIC_GONE, 'metric define');
+  if (!args.length || ['help', '-h', '--help'].includes(args[0])) return void showHelp(DEFINE_HELP);
+  refuseGoneFlags(args, METRIC_GONE, 'metric create');
   const flags = parseFlags(args);
-  onlyFlags(flags, 'metric define', DEFINE_FLAGS);
+  onlyFlags(flags, 'metric create', DEFINE_FLAGS);
   const name = requirePositional(flags._ as string[], 0, 'name');
   const input = defineInputFromFlags(name, flags);
-  if (!input.on) throw new Error('--on says what the metric is on: a contract or wallet, tag:<group>, table:"<table>", or workspace.');
-  if (!input.call && !input.each && !String(input.on).toLowerCase().startsWith('table:')) throw new Error('Say what the metric is: --call "<read>" for how things stand (a balance, a supply), or --each <Event> for what happens (try: metric define help).');
-  const r = await runTool<Defined>(requireAuth(), 'define_metric', input);
+  if (!input.on) throw new Error('--on says what the metric is on: a contract or wallet, group:<group>, table:"<table>", or workspace.');
+  const onText = String(input.on).trim().toLowerCase();
+  // a column the group's table already has, rolled up over its members: create_metric's group column, no read of its own
+  const groupColumn = !input.call && !input.each && /^(tag|group):/.test(onText) && input.column !== undefined;
+  if (groupColumn) checkGroupColumn(flags, input);
+  if (!input.call && !input.each && !onText.startsWith('table:') && !groupColumn) throw new Error('Missing --call or --each (what the metric is): --call "<read>" for how things stand (a balance, a supply) or --each <Event> for what happens; on group:<group>, --column <key|label> rolls up a column its table has (try: metric create help).');
+  const r = await runTool<Defined>(requireAuth(), 'create_metric', input);
   for (const line of definedLines(r)) console.log(line);
   return r;
 }
@@ -255,7 +279,7 @@ export async function resolveAnyMetric(ref: string): Promise<MetricRow> {
   if (hits.length === 1) return hits[0];
   if (hits.length > 1) throw new Error(`"${ref}" names ${hits.length} metrics: ${hits.map((h) => `${h.name} (${h.kind}, ${h.id})`).join(', ')}. Pass the id.`);
   const near = all.filter((m) => m.listed && m.name.toLowerCase().includes(q)).slice(0, 6);
-  throw new Error(`No metric matches "${ref}".${near.length ? ` Close: ${near.map((h) => `${h.name} (${h.id})`).join(', ')}.` : ' Run `contract-dev metrics` to list them.'}`);
+  throw new Error(`No metric matches "${ref}".${near.length ? ` Close: ${near.map((h) => `${h.name} (${h.id})`).join(', ')}.` : ' Run `contract-dev metric` to list them.'}`);
 }
 
 /** `metrics [--kind state|activity] [--hidden] [--on <what>]` */
@@ -266,13 +290,18 @@ export async function listMetricsCommand(args: string[]): Promise<MetricRow[]> {
   if (kind !== undefined && kind !== 'state' && kind !== 'activity') throw new Error('--kind takes state (how things stand) or activity (what happened).');
   const rows = await listAllMetrics({ hidden: flag(flags, 'hidden') !== undefined, kind: kind as 'state' | 'activity' | undefined, on: flag(flags, 'on') });
   if (rows.length === 0) {
-    console.log(kind ? `No ${kind} metrics.` : 'No metrics. Define one with `contract-dev metric define "<name>" --on <what> --call "<read>" | --each <Event>` (try: metric define help).');
+    console.log(kind ? `No ${kind} metrics.` : 'No metrics. Define one with `contract-dev metric create "<name>" --on <what> --call "<read>" | --each <Event>` (try: metric create help).');
     return rows;
   }
-  console.log(`${'KIND'.padEnd(9)} ${'NAME'.padEnd(34)} ${'ON'.padEnd(28)} ${'READS'.padEnd(36)} ${'UNIT'.padEnd(7)} ID`);
-  for (const m of rows) {
-    const flagsWord = [m.listed ? '' : 'hidden', m.enabled ? '' : 'paused'].filter(Boolean).join(', ');
-    console.log(`${m.kind.padEnd(9)} ${m.name.slice(0, 34).padEnd(34)} ${m.on.slice(0, 28).padEnd(28)} ${m.reads.slice(0, 36).padEnd(36)} ${(m.unit ?? '').padEnd(7)} ${m.id}${flagsWord ? `  (${flagsWord})` : ''}`);
-  }
+  const notes = (m: (typeof rows)[number]): string => [m.listed ? '' : 'hidden', m.enabled ? '' : 'paused'].filter(Boolean).join(', ');
+  for (const line of table(rows, [
+    { header: 'Kind', value: (m) => m.kind },
+    { header: 'Name', value: (m) => m.name, max: 34 },
+    { header: 'On', value: (m) => m.on, max: 28 },
+    { header: 'Reads', value: (m) => m.reads, max: 36 },
+    { header: 'Unit', value: (m) => m.unit ?? '' },
+    { header: 'Id', value: (m) => `${m.id}${notes(m) ? `  (${notes(m)})` : ''}` },
+  ]))
+    console.log(line);
   return rows;
 }

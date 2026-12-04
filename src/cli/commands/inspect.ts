@@ -5,11 +5,12 @@ import { DASH, chainLabel, fmtAge, fmtChange, fmtCompact, fmtInt, fmtUsd, nameOr
 import { isBuiltinMonitor, monitorState, type Invariant } from './monitor';
 import { formatValue, type TrackedMetric } from './metrics';
 import { oracleLines, type ConsoleOracles } from './oracles';
+import { showHelp } from './_help';
 
-const SHOW_HELP = `contract-dev contracts show — one watched contract at a glance (the Overview tab)
+const SHOW_HELP = `contract-dev contract show — one watched contract at a glance (the Overview tab)
 
 Usage:
-  contract-dev contracts show <contract>       What it is (proxy, token, owner, deployer, ABI), its last 24 hours
+  contract-dev contract show <contract>        What it is (proxy, token, owner, deployer, ABI), its last 24 hours
                                                (transactions, wallets, value moved, a token's own volume), its
                                                monitors and tracked metrics
 
@@ -86,7 +87,7 @@ export function contractHealth(invariants: Invariant[], chainId: number, address
 
 export async function showContract(args: string[]): Promise<unknown> {
   if (!args.length || ['help', '-h', '--help'].includes(args[0])) {
-    console.log(SHOW_HELP);
+    showHelp(SHOW_HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -132,7 +133,8 @@ export async function showContract(args: string[]): Promise<unknown> {
     const when = identity.deployedAt ? new Date(identity.deployedAt).toISOString().slice(0, 10) : null;
     rows.push(['Deployed', [when, identity.deployer ? `by ${identity.deployer}` : null, identity.factory ? `through ${identity.factory}` : null].filter(Boolean).join(' ')]);
   }
-  if (settings) rows.push(['ABI', settings.hasPublicAbi ? 'verified on the explorer' : settings.manualAbi ? 'added by hand' : `none (add one with contract-dev watch ${c.address} --abi <file>)`]);
+  // a paste is read AHEAD of the explorer's (server lib/map/abi getContractAbi, 2026-10-19), so it is named first
+  if (settings) rows.push(['ABI', settings.manualAbi ? (settings.hasPublicAbi ? "added by hand, used ahead of the explorer's" : 'added by hand') : settings.hasPublicAbi ? 'verified on the explorer' : `none (add one with contract-dev contract set-abi ${c.address} --chain ${c.chainId} --abi <file>)`]);
 
   if (feed && !feed.unavailable) {
     const n = feed.counts;
@@ -151,8 +153,8 @@ export async function showContract(args: string[]): Promise<unknown> {
   const health = invariantsRes ? contractHealth(invariantsRes.invariants ?? [], c.chainId, c.address) : [];
   if (health.length) {
     const bad = health.filter((h) => h.state === 'alerting' || h.state === 'warning');
-    rows.push(['Health', bad.length ? bad.map((h) => `${h.name}: ${h.state}${h.sentence ? ` (${h.sentence})` : ''}`).join(' · ') : `All ${plural(health.length, 'monitor')} healthy`]);
-    rows.push(['Monitors', health.map((h) => `${h.name} ${h.state}`).join(' · ')]);
+    rows.push(['Health', bad.length ? bad.map((h) => `${h.name}: ${h.state}${h.sentence ? ` (${h.sentence})` : ''}`).join(' · ') : `All ${plural(health.length, 'alert')} healthy`]);
+    rows.push(['Alerts', health.map((h) => `${h.name} ${h.state}`).join(' · ')]);
   }
   const metrics = metricsRes?.trackedMetrics ?? [];
   if (metricsRes) {

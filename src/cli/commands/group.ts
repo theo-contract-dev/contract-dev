@@ -1,7 +1,8 @@
-// Groups, through the platform's tools: what a group holds (its rules, table, monitors and
-// members), the rules that keep it filled, its name pattern, its columns and its monitors — and
+// Groups, through the platform's tools: what a group holds (its rules, table, alerts and
+// members), the rules that keep it filled, its name pattern and its columns (an alert on a column is `alert create`) — and
 // `factory`, the question asked before a rule: what did this factory deploy, and is it watched.
 // Each command sends the tool its input, prints the answer, and hands --json the tool's own result.
+import { goneCommand } from './gone';
 import { parseFlags, flag, flagAll, onlyFlags, requireFlag, requirePositional, type ParsedFlags } from './_args';
 import { parseFormulaCall } from './eventMetric';
 import { apiRequest, requireAuth } from '../credentials';
@@ -10,11 +11,12 @@ import { aboutFlag, sayBrief, type BriefAdded } from '../about';
 import { chainFlag, limitFlag } from '../data';
 import { watchSummaryLines, type WatchContractsResult } from './watch';
 import { DASH, chainLabel, fmtCompact, fmtInt, fmtTime, fmtUsd, plural, shortAddr, table } from '../view';
+import { showHelp, unknownCommand } from './_help';
 
-const HELP = `contract-dev group — a group of contracts: the rules that fill it, its table, its monitors, its members
+const HELP = `contract-dev group — a group of contracts: the rules that fill it, its table, its alerts, its members
 
 Usage:
-  contract-dev group show <group>                     Rules, table columns, monitors and members with each column's value
+  contract-dev group show <group>                     Rules, table columns, alerts and members with each column's value
   contract-dev group add <group> <address|name>… [--chain <id|name>]
                                                       Put watched contracts in a group (made if new); a contract can be in
                                                       several groups: the protocol's and one per chain
@@ -32,20 +34,24 @@ Usage:
                                                       Name every member from its own reads: "{token0().symbol()} pool"
   contract-dev group name-pattern <group> --clear     Members keep their own names again
   contract-dev group column add <group> --label "…" --read "totalAssets()" [--args a,b] [--word <n>] [--decimals <n>]
-                              (then: contract-dev metric group "<name>" --on tag:<group> --column <key> rolls it up)
                               [--decimals-from "decimals()"] [--token <token> [--show usd]] [--unit int|pct|duration|rate|raw] [--attribute]
                               [--type address|uint|bool|string] [--key <key>]
                                                       A column on the group's table: one read on every member, refreshed
-                                                      every minute (tracked with history once a group monitor reads it)
+                                                      every minute (tracked with history once an alert reads it);
+                                                      contract-dev metric create "<name>" --on group:<group> --column
+                                                      <key> rolls it up into one figure over the group
   contract-dev group column add <group> --label "…" [--call "<name>=<call> [on <target>] [with <args>] [decimals <n>]"]…
                               --formula "<expr>" [--type bool] [--token <token> [--show usd]] [--unit …] [--key <key>]
                                                       A FORMULA column: calls resolved on every member (a view, balance(self),
                                                       slot(self, <key>)) and an expression over them and the group's other
                                                       columns ({Held} - {Required}), one calculated value per member; a
                                                       yes/no (--type bool, or inferred) a count roll-up counts
-  contract-dev group monitor add <group> --name "…" --column <key|label> --when "<formula>" [--warn "<formula>"]
-                                                      One monitor on every member, judged on a column of the table
-  contract-dev group monitor delete <group> <id|name>…  Remove a group monitor and the monitor it put on every member
+  contract-dev group column delete <group> <key|label>
+                                                      Take the column off the table; an alert that judges it and a
+                                                      metric that rolls it up go with it
+  contract-dev alert create "<name>" --on group:<group> --column <key|label> --when "<formula>"
+                                                      One alert on every member, judged on a column of the table;
+                                                      contract-dev alert lists it, alert delete "<name>" removes it
 
 --chain takes an id or a name (ethereum, arbitrum, avalanche, sepolia); a factory or registry not watched here needs it.
 --event / --field name the factory's creation event and its address argument that is the new contract. Both are
@@ -64,15 +70,16 @@ Examples:
   contract-dev group show pools
   contract-dev group add "DZap Arbitrum" "DZap Router Arbitrum" "DZap Zap Arbitrum"
   contract-dev group remove DZap 0xce2541ce645a1b232ff2fead53dcd9f369e86ba4 --chain 42161
-  contract-dev group rule add pools --factory 0x1F98431c8aD98523631AE4a59f267346ea31F984 --event PoolCreated --field pool
+  contract-dev group rule add Lido --factory 0x02Ca7772FF14a9F6c1a08aF385aA96bb1b34175A --event VaultCreated \\
+    --field vault --chain ethereum
   contract-dev group name-pattern pools "{token0().symbol()}/{token1().symbol()} pool"
   contract-dev group column add vaults --label "Assets" --read "totalAssets()" --token "asset()" --show usd
   contract-dev group column add vaults --label "Headroom" --call "held=totalAssets()" --call "required=coverageLiquidity()" \\
     --formula "held - required" --token "asset()" --show usd
   contract-dev group column add vaults --label "Breached" --formula "{Held} < {Required}"
-  contract-dev group monitor add vaults --name "Vault draining" --column assets --when "value < 1000000" --warn "value < 1100000"
-  contract-dev group monitor add vaults --name "Over cap" --column util --when "value > {Cap}"
-  contract-dev group monitor delete vaults "Vault draining"
+  contract-dev alert create "Vault draining" --on group:vaults --column assets --when "value < 1000000"
+  contract-dev alert create "Over cap" --on group:vaults --column util --when "value > {Cap}"
+  contract-dev alert delete "Vault draining"
 `;
 
 const FACTORY_HELP = `contract-dev factory — the contracts a factory deployed
@@ -174,7 +181,6 @@ export interface GroupDescription {
 type RuleWords = { kind: 'factory'; chainId: number; address: string; event: string; field: string; history?: boolean } | { kind: 'registry'; chainId: number; address: string; function: string };
 
 export interface RuleResult {
-  preview?: true;
   group: string;
   rule: RuleWords & { id?: string };
   namePattern: string | null;
@@ -185,7 +191,6 @@ export interface RuleResult {
 }
 
 export interface NamePatternResult {
-  preview?: true;
   group: string;
   pattern: string | null;
   named?: number;
@@ -194,7 +199,6 @@ export interface NamePatternResult {
 }
 
 export interface ColumnResult {
-  preview?: true;
   group: string;
   column: {
     key: string;
@@ -228,12 +232,6 @@ function callWords(c: NonNullable<ColumnResult['column']['calls']>[number]): str
   return `${c.name} = ${text}${c.decimals ? ` decimals ${c.decimals}` : ''}`;
 }
 
-export interface GroupMonitorResult {
-  preview?: true;
-  group: string;
-  monitor: { id?: string; name: string; columnKey: string; op: 'lt' | 'gt'; threshold?: number; otherColumnKey?: string; warnPct?: number; words: string; contracts?: number };
-  contracts: number;
-}
 
 export interface FactoryResult {
   factory: string;
@@ -338,7 +336,7 @@ export function groupLines(g: GroupDescription): string[] {
   }
 
   const monitors = g.monitors ?? [];
-  lines.push('', monitors.length ? `Monitors (${fmtInt(monitors.length)})` : 'No monitors.');
+  lines.push('', monitors.length ? `Alerts (${fmtInt(monitors.length)})` : 'No alerts.');
   if (monitors.length) {
     lines.push(
       ...table(
@@ -388,14 +386,12 @@ export function ruleLines(r: RuleResult): string[] {
   const rule = r.rule;
   const reads = rule.kind === 'factory' ? `${rule.event}.${rule.field}` : rule.function;
   const lines = [
-    r.preview ? 'Preview: nothing saved.' : `Rule ${rule.id} added to ${r.group}.`,
+    `Rule ${rule.id} added to ${r.group}.`,
     `${rule.kind === 'factory' ? 'Factory' : 'Registry'} ${rule.address} on ${chainLabel(rule.chainId)} · reads ${reads}`,
   ];
   if (r.namePattern) lines.push(`Name pattern: ${r.namePattern}`);
-  // a sample comes only with --preview (saving reads nothing first)
   const sample = r.sample ?? [];
   if (sample.length) lines.push('', `Found (${fmtInt(sample.length)})`, ...sampleTable(sample));
-  else if (r.preview) lines.push('', 'No contracts found yet.');
   if (r.note) lines.push('', r.note);
   if (r.sync === 'started') {
     lines.push(
@@ -415,7 +411,6 @@ export function ruleLines(r: RuleResult): string[] {
 
 export function namePatternLines(r: NamePatternResult): string[] {
   const lines: string[] = [];
-  if (r.preview) lines.push('Preview: nothing saved.');
   lines.push(r.pattern ? `Name pattern: ${r.pattern}` : 'Name pattern: none — members keep their own names.');
   if (r.named != null) lines.push(`Named ${fmtInt(r.named)} of ${plural(r.contracts, 'contract')}.`);
   const sample = r.sample ?? [];
@@ -426,7 +421,7 @@ export function namePatternLines(r: NamePatternResult): string[] {
 export function columnLines(r: ColumnResult): string[] {
   const c = r.column;
   const read = `${c.signature}${c.args?.length ? ` with ${c.args.join(', ')}` : ''}`;
-  const lines = [r.preview ? 'Preview: nothing saved.' : `Added column "${c.label}" (${c.key}) to ${r.group} · ${plural(r.contracts, 'contract')}.`];
+  const lines = [`Added column "${c.label}" (${c.key}) to ${r.group} · ${plural(r.contracts, 'contract')}.`];
   if (c.kind === 'formula') {
     const amount = c.token ? ` · amount of ${c.token}${c.show === 'usd' ? ' shown in dollars' : ''}` : '';
     lines.push(`Column ${c.key} · ${c.label} · formula ${c.expr ?? ''} · ${c.type === 'bool' ? 'yes/no' : (c.unit ?? 'raw')}${amount}`);
@@ -434,7 +429,6 @@ export function columnLines(r: ColumnResult): string[] {
   } else lines.push(`Column ${c.key} · ${c.label} · reads ${read} · ${c.unit ?? 'raw'} · decimals ${decimalsWords(c)}`);
   const sample = r.sample ?? [];
   if (sample.length) lines.push('', `Readings (${fmtInt(sample.length)})`);
-  else if (r.preview) lines.push('', 'No readings yet.');
   if (sample.length) {
     const yesNo = c.kind === 'formula' && c.type === 'bool';
     lines.push(
@@ -454,10 +448,6 @@ export function columnLines(r: ColumnResult): string[] {
   return lines;
 }
 
-export function groupMonitorLines(r: GroupMonitorResult): string[] {
-  const m = r.monitor;
-  return [r.preview ? 'Preview: nothing saved.' : `Added monitor "${m.name}" (${m.id}) to ${r.group}.`, m.words, `Covers ${plural(m.contracts ?? r.contracts, 'contract')}.`];
-}
 
 /** What was read, the totals, and the newest contracts. */
 export function factoryLines(r: FactoryResult): string[] {
@@ -523,14 +513,19 @@ export async function groupCommand(args: string[]): Promise<unknown> {
     case 'column':
     case 'columns':
       return await columnCommand(rest);
+    // 6.0.0: an alert on a group's column is made, listed, paused and deleted like every other alert
     case 'monitor':
     case 'monitors':
-      return await groupMonitorCommand(rest);
+      throw new Error(
+        rest[0] === 'delete' || rest[0] === 'remove' || rest[0] === 'rm'
+          ? goneCommand('group monitor delete', `alert delete ${rest.slice(2).map((x) => `"${x}"`).join(' ') || '"<name>"'}`, 'an alert on a group\'s column is deleted like every other alert.')
+          : goneCommand('group monitor add', `alert create "<name>" --on group:${rest[1] ?? '<group>'} --column <key> --when "<formula>"`, 'an alert on a group\'s column is made like every other alert.'),
+      );
     case 'help':
     case '-h':
     case '--help':
     case undefined:
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
       // `group pools` reads as `group show pools`.
@@ -540,12 +535,12 @@ export async function groupCommand(args: string[]): Promise<unknown> {
 
 async function showGroup(args: string[]): Promise<GroupDescription | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
   const group = (flags._ as string[]).join(' ').trim();
-  if (!group) throw new Error('Name the group.');
+  if (!group) throw new Error('Missing the group: contract-dev group show <group>.');
   const g = await runTool<GroupDescription>(requireAuth(), 'describe_group', { group });
   for (const line of groupLines(g)) console.log(line);
   return g;
@@ -576,7 +571,7 @@ function memberArgs(args: string[], verb: 'add' | 'remove'): { group: string; co
   const positional = flags._ as string[];
   const group = requirePositional(positional, 0, 'group');
   const contracts = positional.slice(1);
-  if (!contracts.length) throw new Error(`Name the contracts to ${verb}: contract-dev group ${verb} "${group}" <address|name>…`);
+  if (!contracts.length) throw new Error(`Missing the contracts to ${verb}: contract-dev group ${verb} "${group}" <address|name>…`);
   onlyFlags(flags, `group ${verb}`, ['chain']);
   const chainId = chainFlag(flags);
   return { group, contracts, ...(chainId !== undefined ? { chainId } : {}) };
@@ -585,7 +580,7 @@ function memberArgs(args: string[], verb: 'add' | 'remove'): { group: string; co
 /** `group add <group> <ref>…`: watched contracts into a group, made if new; every ref is matched before anything changes. */
 async function addMembers(args: string[]): Promise<MembersResult | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const r = await runTool<MembersResult>(requireAuth(), 'add_to_group', memberArgs(args, 'add'));
@@ -599,7 +594,7 @@ async function addMembers(args: string[]): Promise<MembersResult | void> {
 /** `group remove <group> <ref>…`: out of the group, still watched. */
 async function removeMembers(args: string[]): Promise<MembersResult | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const r = await runTool<MembersResult>(requireAuth(), 'remove_from_group', memberArgs(args, 'remove'));
@@ -621,18 +616,16 @@ async function ruleCommand(args: string[]): Promise<unknown> {
     case '-h':
     case '--help':
     case undefined:
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
-      console.error(`Unknown group rule subcommand: ${verb}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('group rule', verb, ['add']);
   }
 }
 
 async function addRule(args: string[]): Promise<RuleResult | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -680,7 +673,7 @@ async function addRule(args: string[]): Promise<RuleResult | void> {
 
 async function namePatternCommand(args: string[]): Promise<NamePatternResult | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -706,22 +699,22 @@ async function columnCommand(args: string[]): Promise<unknown> {
     case 'add':
     case 'create':
       return await addColumn(rest);
+    case 'delete':
+      return await deleteColumn(rest);
     case 'help':
     case '-h':
     case '--help':
     case undefined:
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
-      console.error(`Unknown group column subcommand: ${verb}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('group column', verb, ['add', 'delete']);
   }
 }
 
 async function addColumn(args: string[]): Promise<ColumnResult | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -773,95 +766,25 @@ async function addColumn(args: string[]): Promise<ColumnResult | void> {
   return r;
 }
 
-async function groupMonitorCommand(args: string[]): Promise<unknown> {
-  const [verb, ...rest] = args;
-  switch (verb) {
-    case 'add':
-    case 'create':
-      return await addGroupMonitor(rest);
-    case 'delete':
-    case 'remove':
-    case 'rm':
-      return await deleteGroupMonitor(rest);
-    case 'help':
-    case '-h':
-    case '--help':
-    case undefined:
-      console.log(HELP);
-      return;
-    default:
-      console.error(`Unknown group monitor subcommand: ${verb}\n`);
-      console.error(HELP);
-      process.exit(1);
-  }
-}
-
-async function addGroupMonitor(args: string[]): Promise<GroupMonitorResult | void> {
-  if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
-    return;
-  }
+/** `group column delete <group> <key|label>`: the column off the group's table, with what was built on it. */
+async function deleteColumn(args: string[]): Promise<unknown> {
   const flags = parseFlags(args);
-  const group = requirePositional(flags._ as string[], 0, 'group');
-  onlyFlags(flags, 'group monitor add', ['name', 'column', 'when', 'warn']);
-  const name = requireFlag(flags, 'name');
-  const column = requireFlag(flags, 'column');
-  // one formula in the shared grammar, judged by the server: value < 1000000, value > {Required}
-  const when = flag(flags, 'when');
-  if (when === undefined || when === 'true' || !when.trim()) throw new Error('Draw the line with --when: --when "value < 1000000" (or "value > {Other column}").');
-  const input: Record<string, unknown> = { group, name, column, when };
-  const warn = flag(flags, 'warn');
-  if (warn !== undefined) {
-    if (warn === 'true' || !warn.trim()) throw new Error('--warn needs the formula: --warn "value < 1100000".');
-    if (/^-?[\d.,%]+$/.test(warn.trim())) throw new Error(`--warn is a formula: the same comparison as --when, nearer the healthy side (--warn "value < 1100000" beside --when "value < 1000000").`);
-    input.warn = warn;
-  }
-
-  const r = await runTool<GroupMonitorResult>(requireAuth(), 'add_group_monitor', input);
-  for (const line of groupMonitorLines(r)) console.log(line);
+  onlyFlags(flags, 'group column delete', []);
+  const [group, column, ...more] = flags._ as string[];
+  if (!group) throw new Error('Missing the group: contract-dev group column delete <group> <key|label>.');
+  if (!column) throw new Error(`Missing the column (key or label): contract-dev group column delete "${group}" <key|label> (contract-dev group show "${group}" lists them).`);
+  if (more.length) throw new Error(`Unexpected "${more[0]}": quote a label with spaces.`);
+  const r = await runTool<{ group: string; column: { key: string; label: string }; alerts?: string[]; metrics?: string[] }>(requireAuth(), 'delete_table_column', { group, column });
+  const gone = [...(r.alerts ?? []).map((a) => `the alert "${a}"`), ...(r.metrics ?? []).map((m) => `the metric "${m}"`)];
+  console.log(`Deleted column "${r.column.label}" (${r.column.key}) from ${r.group}${gone.length ? `, and with it ${gone.join(', ')}` : ''}.`);
   return r;
-}
-
-/** `group monitor delete <group> <id|name>…`: the group monitor and every member's monitor made from it. */
-async function deleteGroupMonitor(args: string[]): Promise<{ ok: true; group: string; ids: string[] } | void> {
-  if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(HELP);
-    return;
-  }
-  const flags = parseFlags(args);
-  const positional = flags._ as string[];
-  const group = requirePositional(positional, 0, 'group');
-  const refs = positional.slice(1);
-  if (!refs.length) throw new Error(`Name the monitor to delete: contract-dev group monitor delete "${group}" <id|name>. contract-dev group show "${group}" lists them.`);
-  onlyFlags(flags, 'group monitor delete', []);
-  const auth = requireAuth();
-  // every ref resolved against the group before anything is deleted, so a typo deletes nothing
-  const g = await runTool<GroupDescription>(auth, 'describe_group', { group });
-  const monitors = g.monitors ?? [];
-  const targets = refs.map((ref) => {
-    const byId = monitors.find((m) => m.id === ref);
-    if (byId) return byId;
-    const lower = ref.trim().toLowerCase();
-    const byName = monitors.filter((m) => m.name.toLowerCase() === lower);
-    if (byName.length === 1) return byName[0];
-    if (byName.length > 1) throw new Error(`${byName.length} monitors of "${g.group}" are named "${ref}" — use an id: ${byName.map((m) => m.id).join(', ')}. Nothing was deleted.`);
-    throw new Error(`No monitor of "${g.group}" matches "${ref}" (contract-dev group show "${g.group}" lists them). Nothing was deleted.`);
-  });
-  const ids: string[] = [];
-  for (const m of targets) {
-    if (ids.includes(m.id)) continue;
-    await apiRequest(auth, 'DELETE', `/api/console/scope/monitors?tag=${encodeURIComponent(g.group)}&id=${encodeURIComponent(m.id)}`);
-    console.log(`Deleted group monitor "${m.name}" (${m.id}) and the ${plural(m.contracts, 'monitor')} it put on ${g.group}'s members.`);
-    ids.push(m.id);
-  }
-  return { ok: true, group: g.group, ids };
 }
 
 // ── factory ──
 
 export async function factoryCommand(args: string[]): Promise<FactoryResult | (FactoryResult & { watch: WatchContractsResult }) | void> {
   if (!args.length || HELP_WORDS.includes(args[0])) {
-    console.log(FACTORY_HELP);
+    showHelp(FACTORY_HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -877,7 +800,7 @@ export async function factoryCommand(args: string[]): Promise<FactoryResult | (F
   const event = flag(flags, 'event');
   const field = flag(flags, 'field');
   if (event === undefined || event === 'true' || field === undefined || field === 'true')
-    throw new Error("Say which event announces a new contract and which of its address arguments is the new contract: --event <Name> --field <arg>. contract-dev describe <factory> lists its events.");
+    throw new Error("Missing --event and --field (the event that announces a new contract, and which of its address arguments is the new contract): --event <Name> --field <arg>. contract-dev describe <factory> lists its events.");
   input.event = event;
   input.field = field;
 

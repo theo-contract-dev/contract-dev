@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { inFlagWords } from './flagWords';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -210,7 +211,8 @@ export async function apiRequest<T>(
     throw new Error('API key was rejected. Run `contract-dev login` again.');
   }
   if (!response.ok) {
-    throw new ApiRequestError(payload?.error || `Request failed with status ${response.status}`, response.status, payload);
+    // a route's refusal names its body's fields; at the terminal they are the flags that filled them (./flagWords)
+    throw new ApiRequestError(payload?.error ? inFlagWords(payload.error) : `Request failed with status ${response.status}`, response.status, payload);
   }
   return payload as T;
 }

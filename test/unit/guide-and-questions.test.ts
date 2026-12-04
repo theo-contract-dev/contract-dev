@@ -39,9 +39,9 @@ describe('the server guide in the skill', () => {
         expect(withGuide('no block here', { version: '2', markdown: 'x' })).toBe('no block here');
     });
 
-    it('skills install writes the server guide when it answers, and keeps the packaged one when it does not', async () => {
+    it('skill install writes the server guide when it answers, and keeps the packaged one when it does not', async () => {
         mockApi({ 'GET /api/mainnet/tools/guide': () => ({ payload: { version: 'srv-9', markdown: '## How to answer\n\n- From the server.' } }) });
-        await run(['skills', 'install']);
+        await run(['skill', 'install']);
         expect(skill()).toContain('- From the server.');
         expect(marker().guideVersion).toBe('srv-9');
 
@@ -90,7 +90,7 @@ describe('question shortcuts', () => {
             { contract: 'Withdrawal Queue', calls: [{ function: 'unfinalizedStETH', decimals: 18 }], at: '2026-10-01' },
             { contract: 'stETH', calls: [{ function: 'balanceOf', args: ['0x3e40d73eb977dc6a537af587d48316fee66e9c8c'] }], block: 21000000 },
         ]);
-        await expect(run(['read', 'stETH'])).rejects.toThrow(/Say what to read/);
+        await expect(run(['read', 'stETH'])).rejects.toThrow(/Missing the contract and function/);
     });
 
 });

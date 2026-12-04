@@ -8,6 +8,7 @@ import { DASH, chainLabel, fmtAge, fmtCompact, fmtInt, fmtUsd, nameOr, plural, s
 import { relPath } from '../format';
 import { feedPanelRows, loadFeed, type ChainlinkFeedFacts } from './oracles';
 import { CHAIN_NAMES } from './watch';
+import { showHelp } from './_help';
 
 const HELP = `contract-dev explorer lookups — any transaction, address or block on a supported chain
 
@@ -16,7 +17,7 @@ Usage:
   contract-dev address <0x…> [--chain] [--limit]         An address: balance, what it is, its recent transactions;
                                                          a Chainlink feed says what it reads now and its published terms
   contract-dev block <number> [--chain] [--limit]        A block and its transactions
-  contract-dev wallet <0x…> [--chain] [--approvals]     A wallet's transactions (every chain without --chain), or its
+  contract-dev wallet <0x…> [--chain] [--approvals]      A wallet's transactions (every chain without --chain), or its
                                                          open approvals
   contract-dev source <contract|0x…> [--chain] [--out <dir>]  A contract's verified source; --out writes the files
 
@@ -126,7 +127,7 @@ const argList = (args: Array<{ name: string; value: string }> | null | undefined
 
 export async function txCommand(args: string[]): Promise<unknown> {
   if (help(args)) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -185,7 +186,7 @@ interface AddressPayload {
 
 export async function addressCommand(args: string[]): Promise<AddressPayload | void> {
   if (help(args)) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -245,7 +246,7 @@ interface BlockPayload {
 
 export async function blockCommand(args: string[]): Promise<BlockPayload | void> {
   if (help(args)) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -289,7 +290,7 @@ interface WalletTxs {
 
 export async function walletCommand(args: string[]): Promise<unknown> {
   if (help(args)) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
@@ -411,12 +412,12 @@ function printSource(r: Record<string, any>): void {
 
 export async function sourceCommand(args: string[]): Promise<unknown> {
   if (help(args)) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(args);
   const ref = flags._[0];
-  if (!ref) throw new Error('Name the contract: contract-dev source <contract>.');
+  if (!ref) throw new Error('Missing the contract: contract-dev source <contract>.');
   const auth = requireAuth();
   const outDir = flag(flags, 'out');
   if ((!outDir || outDir === 'true') && flag(flags, 'files') !== 'true') {

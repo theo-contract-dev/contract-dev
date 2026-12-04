@@ -1,6 +1,7 @@
 // `contract-dev query <rows> …` — the one question command (5.0.0: `events` and `history` folded in), over every set of
-// rows the platform keeps or reads: events, transactions, transfers, wallets, contracts, a table, a metric, monitors,
-// alerts, reports. Scoped with --on as table create is. The clauses are the
+// rows the platform keeps or reads: events, transactions, transfers, wallets, contracts, a table, a metric. (The
+// alerts set up, what fired and the reports were rows here too until 6.0.0: each has a command of its own, `alerts`,
+// `alert fired` and `reports`, and is refused here with it.) Scoped with --on as table create is. The clauses are the
 // same for all of them (where, show, sort, by with a measure, total, limit) and are the server's
 // query_* tools' arguments one to one, so an agent reading this and the Slack assistant speak the
 // same language. Prints the rows as a table; --json hands back the tool's own result.
@@ -14,20 +15,22 @@ import { parseRead } from './eventMetric';
 import { eventsQueryInput, eventsSummary, queryLines, type EventScope } from './events';
 import { historyInputFrom, runHistory } from './history';
 import { lastDays, lastFlag, refuseDays } from '../last';
+import { goneQueryRows } from './gone';
+import { showHelp } from './_help';
 
 const HELP = `contract-dev query — ask a question, once, in the same words as table create
 
 query answers once, here. table create "<name>" with the same words keeps the answer as a table under Tables.
 
 Usage:
-  contract-dev query <rows> [--on <contract | tag:<group> | workspace>] [--last <duration> | --since …] [the clauses]
+  contract-dev query <rows> [--on <contract | group:<group> | workspace>] [--last <duration> | --since …] [the clauses]
 
   contract-dev query events --on <ref> --each <Event> [--each …] [--last 1h|24h|7d|30d|90d|365d]
       [--read "<name>=<call> [on <target>] [with <arg>, …]"]… [--fixed <read>]…
       [--show "<name>=<expr>"]… [--where "<expr>"] [--sort "<expr>" [--asc]]
       [--by contract|day|week|sender|<name>]… [--sum|--avg|--min|--max "<expr>" | --count] [--limit <n>]
                                                                The events themselves over a recent window (7 days unless said), worked
-                                                               through formulas in the language of metric define: ranked, filtered, grouped
+                                                               through formulas in the language of metric create: ranked, filtered, grouped
   contract-dev query events --on <ref> --each <Event> [--each …] --since launch|<YYYY-MM-DD> [--until <date>]
       [--by day|week|month|wallet] [--who <field>|signer] [--read "<name>=<call>"]… [--value "<expr>"]
       [--tz <zone>] [--wallet 0x…] [--limit <n>] [--once]
@@ -49,24 +52,23 @@ Usage:
                                                                What moved in and out of them, each leg priced on its day
   contract-dev query wallets [--on <ref>] [--last <n>d] [--signer <0x>]   The wallets behind them: new or returning, first and last seen, dollars
       [--before <time>]                                        transactions and transfers page further back from this time (the answer's "next")
-  contract-dev query contracts [--on tag:<group>] [--chain <id>] [--kind pool|vault|token|…]   The watched contracts, with a group's columns
+  contract-dev query contracts [--on group:<group>] [--chain <id>] [--kind pool|vault|token|…]   The watched contracts, with a group's columns
       [--read <name>=<view()> [in <token>] [as usd|amount] [at <time>]]…   A figure read on every contract now: --read cov="coverageLiquidity() in asset()"
                                                                …or as it was then: --read bal7="balanceOf(0x…)(uint256) in asset() at 7d"
       [--read <name>=<expression>]…                            …or an expression over earlier reads and the group's columns
-      [--series <from>[..<to>] [--every 1h|6h|1d|1w]]           Every read at each step over a window: one row per time per contract
+      [--series <from>[..<to>] [--every 1h|6h|1d|1w]]          Every read at each step over a window: one row per time per contract
   contract-dev query table "<name>" [--last <n>d | --since <date> [--until <date>]] [--among active|done|all]   A table's rows (contract-dev table list names them)
   contract-dev query metric "<name>" [--last <n>d | --since <date> [--until <date>]]   What is behind a metric: its records or readings
   contract-dev query metrics --metric "<name>"… [--split contract|<param>] [--last <n>d | --since <date> [--until <date>]]   Metrics split the same way, side by side
-  contract-dev query monitors · query alerts [--last <n>d | --since <date> [--until <date>]] · query reports
 
 --last is how far back: a number and h, d or w (1h, 24h, 7d, 30d, 2w, 365d). Events read 1h, 24h, 7d, 30d, 90d or 365d
 exactly; every other set of rows counts in whole days (--last 1d and up). --since launch|<date> reads an event's whole
-history instead; give one of the two. Metrics, tables, transactions, transfers and alerts take --since <date> [--until
+history instead; give one of the two. Metrics, tables, transactions and transfers take --since <date> [--until
 <date>] for days in the past: UTC dates or times, a date alone as --until running through that whole day, so yesterday
 is --since 2026-11-17 --until 2026-11-17 and 1 to 15 Oct is --since 2026-10-01 --until 2026-10-15. Inside the window a
 --where cuts by the clock: --where 'time() >= date("2026-11-17T12:00Z")'.
 
---on is what the question is about: a watched contract or wallet (its name or 0x address), tag:<group>, or workspace
+--on is what the question is about: a watched contract or wallet (its name or 0x address), group:<group>, or workspace
 (everything, the default); --chain picks one chain. A watched wallet's transactions are the ones it sent and received,
 its transfers the legs naming it. --signer keeps one address's own transactions within the scope. A --by over a
 stored column of transactions or transfers (day, contract, wallet, counterparty, token, method, status, via) with
@@ -100,27 +102,26 @@ Clauses (any rows; columns by label in braces or by key):
 
 Examples:
   contract-dev query events --on "USDC/WETH 0.05%" --each Swap --read "t0=token0()" --fixed t0 --sort "usd(abs(amount0), t0)" --limit 10
-  contract-dev query events --on tag:"Wildcat markets" --each Deposit --read "a=asset()" --fixed a --where "usd(assetAmount, a) > 100000" --show "usd=usd(assetAmount, a)"
-  contract-dev query events --on tag:"Uniswap v3" --each Swap --read "t0=token0()" --fixed t0 --by contract --by day --sum "usd(abs(amount0), t0)" --last 7d
-  contract-dev query events --on tag:"Wildcat markets" --each WithdrawalQueued --since launch --read "a=asset()" --value "usd(normalizedAmount, a)" --who account --by week
+  contract-dev query events --on group:"Wildcat markets" --each Deposit --read "a=asset()" --fixed a --where "usd(assetAmount, a) > 100000" --show "usd=usd(assetAmount, a)"
+  contract-dev query events --on group:"Uniswap v3" --each Swap --read "t0=token0()" --fixed t0 --by contract --by day --sum "usd(abs(amount0), t0)" --last 7d
+  contract-dev query events --on group:"Wildcat markets" --each WithdrawalQueued --since launch --read "a=asset()" --value "usd(normalizedAmount, a)" --who account --by week
   contract-dev query events --on Treasury --each Transfer --since 2026-10-01 --tz Australia/Sydney
   contract-dev query events --on "Voter incentives"
-  contract-dev query transactions --on tag:"Wildcat markets" --last 30d --by day --count
+  contract-dev query transactions --on group:"Wildcat markets" --last 30d --by day --count
   contract-dev query transactions --signer 0x1234…abcd --last 90d
   contract-dev query transfers --on Treasury --out --last 30d --by counterparty --sum "{USD}"
-  contract-dev query wallets --on tag:"Wildcat markets" --last 7d --where '{Status} == "new"'
-  contract-dev query contracts --on tag:"Wildcat markets" --show headroom="{Held} - {Required}" --where "headroom < 0" --sort headroom --asc
-  contract-dev query contracts --on tag:Vaults --read sp="convertToAssets(1000000000000000000)" --series 30d --every 1d
+  contract-dev query wallets --on group:"Wildcat markets" --last 7d --where '{Status} == "new"'
+  contract-dev query contracts --on group:"Wildcat markets" --show headroom="{Held} - {Required}" --where "headroom < 0" --sort headroom --asc
+  contract-dev query contracts --on group:Vaults --read sp="convertToAssets(1000000000000000000)" --series 30d --every 1d
   contract-dev query table "Withdrawal rounds" --where '{Stage} == "Paying" and age > 7d' --sort "{Outstanding}"
   contract-dev query metric Deposits --last 30d --by day --sum "{value}"
   contract-dev query metric Swaps --since 2026-11-16 --until 2026-11-16 --by day --count
-  contract-dev query alerts --last 30d --by monitor --count
 
-A question kept as a table is made from events: contract-dev table create "Big deposits" --on tag:"Wildcat markets"
+A question kept as a table is made from events: contract-dev table create "Big deposits" --on group:"Wildcat markets"
 --each Deposit …, or built on a table that is: contract-dev table create "Whales" --on table:"Big deposits" --by wallet.
 `;
 
-const DATASETS = ['contracts', 'events', 'table', 'metric', 'metrics', 'data', 'monitors', 'alerts', 'reports', 'transactions', 'transfers', 'wallets'] as const;
+const DATASETS = ['contracts', 'events', 'table', 'metric', 'metrics', 'transactions', 'transfers', 'wallets'] as const;
 const ACTIVITY: readonly string[] = ['transactions', 'transfers', 'wallets'];
 type Dataset = (typeof DATASETS)[number];
 // --last is how far back (5.0.0): the last value of each group is --measure <name>="last(<expr>)"
@@ -307,13 +308,13 @@ export function clausesFromFlags(flags: ParsedFlags): Record<string, unknown> {
 }
 
 /**
- * `--on <ref>` (5.0.0), as table create reads it: `tag:<group>`, `workspace`, or a watched contract or wallet by name
+ * `--on <ref>` (5.0.0), as table create reads it: `group:<group>`, `workspace`, or a watched contract or wallet by name
  * or 0x address. `query table "<name>"` asks a table, so `--on table:` is refused here.
  */
 export function onScope(raw: string | undefined): { group?: string; contract?: string } {
   if (raw === undefined) return {};
   const w = raw.trim();
-  if (!w || w === 'true') throw new Error('--on says which contracts: a contract or wallet, tag:<group>, or workspace.');
+  if (!w || w === 'true') throw new Error('--on says which contracts: a contract or wallet, group:<group>, or workspace.');
   if (/^(workspace|all)$/i.test(w)) return {};
   const m = /^(tag|group|table):\s*(.+)$/i.exec(w);
   if (m && m[1].toLowerCase() === 'table') throw new Error(`To ask a table, say contract-dev query table "${m[2].trim().replace(/^"(.*)"$/, '$1')}".`);
@@ -327,15 +328,13 @@ const ROWS_WORD: Record<string, string> = {
   transfers: 'Transfers',
   wallets: 'Wallets',
   table: "A table's rows",
-  data: "A table's rows",
   metric: "A metric's records",
   metrics: "Metrics' records",
-  alerts: 'Alerts',
 };
 
 /** The flags `query` no longer takes (5.0.0), each refused with the word that replaces it. */
 const GONE: Record<string, string> = {
-  group: '--group is gone: say --on tag:<group> (contract-dev query help).',
+  group: '--group is gone: say --on group:<group> (contract-dev query help).',
   contract: '--contract is gone: say --on <contract or wallet> (contract-dev query help).',
   event: '--event is gone: say --each <Event> (contract-dev query help).',
   window: '--window is gone: say --last <duration> (1h, 7d, 30d…), or --since launch|<date> for the whole history (contract-dev query help).',
@@ -364,7 +363,7 @@ async function queryEvents(flags: ParsedFlags): Promise<unknown> {
   const last = lastFlag(flags);
   if (since !== undefined && last !== undefined) throw new Error('Give --last (a recent window) or --since (the whole history from launch or a date), not both.');
   if (each.length === 0) {
-    if (since !== undefined || address || scope.group) throw new Error('Name the events: --each <Event> (query events --on <contract> lists the ones it fired).');
+    if (since !== undefined || address || scope.group) throw new Error('Missing --each (the events): --each <Event> (query events --on <contract> lists the ones it fired).');
     return eventsSummary(flags, scope.contract ?? null);
   }
   if (since !== undefined) {
@@ -383,13 +382,17 @@ async function queryEvents(flags: ParsedFlags): Promise<unknown> {
 
 /** `live`: the question kept as a table under Tables with this name (`table create "<name>" --on table:"<name>" …`), asked again while it is open; `description`: what it shows. */
 export async function queryCommand(args: string[], opts: { live?: string; description?: string; hidden?: boolean } = {}): Promise<unknown> {
-  if (!args.length || ['help', '-h', '--help'].includes(args[0]) || args.includes('--help') || args.includes('-h')) return void console.log(HELP);
+  if (!args.length || ['help', '-h', '--help'].includes(args[0]) || args.includes('--help') || args.includes('-h')) return void showHelp(HELP);
   const flags = parseFlags(args);
   const positional = flags._ as string[];
   // `query metric help`: help after the dataset is help, never a table or metric called "help"
-  if (positional.length === 2 && positional[1] === 'help') return void console.log(HELP);
+  if (positional.length === 2 && positional[1] === 'help') return void showHelp(HELP);
   const noun = positional[0] as Dataset | undefined;
-  if (!noun || !(DATASETS as readonly string[]).includes(noun)) throw new Error(`Say which rows: ${DATASETS.filter((d) => d !== 'data').join(', ')} (try: contract-dev query help).`);
+  // 6.0.0: the alerts set up, what fired and the reports are asked by their own commands
+  const gone = noun ? goneQueryRows(noun) : null;
+  if (gone) throw new Error(gone);
+  if ((noun as string | undefined) === 'data') throw new Error(`\`contract-dev query data\` is \`contract-dev query table\` (6.0.0: a table is asked by one word). Say: contract-dev query table ${args.slice(args.indexOf('data') + 1).join(' ')}`.trim());
+  if (!noun || !(DATASETS as readonly string[]).includes(noun)) throw new Error(`Missing the rows to query: ${DATASETS.join(', ')} (try: contract-dev query help).`);
   // the words of 5.0.0: --on for which contracts, --each for which events, --last or --since for how far back.
   // table create hands its own --on over already read (rewriteTableArgs), so the old words come from it alone
   if (!opts.live) refuseGone(flags);
@@ -400,16 +403,16 @@ export async function queryCommand(args: string[], opts: { live?: string; descri
     return queryEvents(flags);
   }
   const on = opts.live ? {} : onScope(flag(flags, 'on'));
-  if ((on.group || on.contract) && noun !== 'contracts' && !ACTIVITY.includes(noun)) throw new Error(`query ${noun} takes no --on: it asks ${noun === 'table' || noun === 'metric' || noun === 'data' ? `the ${noun} it names` : `the workspace's ${noun}`}.`);
+  if ((on.group || on.contract) && noun !== 'contracts' && !ACTIVITY.includes(noun)) throw new Error(`query ${noun} takes no --on: it asks ${noun === 'table' || noun === 'metric' ? `the ${noun} it names` : `the workspace's ${noun}`}.`);
   const input = clausesFromFlags(flags);
   const name = positional.slice(1).join(' ').trim();
-  if (noun === 'table' || noun === 'metric' || noun === 'data') {
-    if (!name) throw new Error(`Name the ${noun}: contract-dev query ${noun} "<name>"${noun === 'table' ? ' (contract-dev table list names them)' : ''}.`);
-    // `query table` asks any table (query_data resolves either kind of table or a metric's records); `data` stays as its quiet alias
-    input[noun === 'table' ? 'data' : noun] = name;
+  if (noun === 'table' || noun === 'metric') {
+    if (!name) throw new Error(`Missing the ${noun}: contract-dev query ${noun} "<name>"${noun === 'table' ? ' (contract-dev table list names them)' : ''}.`);
+    // `query table` asks any table (query_table resolves either kind of table)
+    input[noun] = name;
   } else if (name) throw new Error(`query ${noun} takes no name; scope it with the flags (try: contract-dev query help).`);
   if (noun === 'contracts') {
-    if (on.contract) throw new Error('query contracts --on takes tag:<group> or workspace: it lists contracts; to read one, contract-dev contracts show <contract>.');
+    if (on.contract) throw new Error('query contracts --on takes group:<group> or workspace: it lists contracts; to read one, contract-dev contract show <contract>.');
     const group = on.group ?? (opts.live ? wordFlag(flags, 'group') : undefined);
     if (group) input.group = group;
     const chainId = chainFlag(flags);
@@ -438,12 +441,12 @@ export async function queryCommand(args: string[], opts: { live?: string; descri
       input.series = { from, ...(to ? { to } : {}), ...(every ? { every } : {}) };
     } else if (every) throw new Error('--every goes with --series.');
   }
-  if (noun === 'table' || noun === 'data') {
+  if (noun === 'table') {
     const among = wordFlag(flags, 'among');
     if (among) input.among = among;
   }
   // the columns a listing of event rows shows, in order, and no others (2026-10-27): repeated, or a comma list
-  if (noun === 'table' || noun === 'data' || noun === 'metric') {
+  if (noun === 'table' || noun === 'metric') {
     const columns = flagAll(flags, 'column').flatMap((c) => String(c).split(',')).map((c) => c.trim()).filter(Boolean);
     if (columns.length > 0) input.columns = columns;
     const detail = flagAll(flags, 'detail').flatMap((c) => String(c).split(',')).map((c) => c.trim()).filter(Boolean);
@@ -451,7 +454,7 @@ export async function queryCommand(args: string[], opts: { live?: string; descri
   }
   if (noun === 'metrics') {
     const metrics = flagAll(flags, 'metric').map((m) => String(m).trim()).filter(Boolean);
-    if (metrics.length === 0) throw new Error('Name the metrics, one --metric each: contract-dev query metrics --metric "DZap bridges" --metric "DZap swaps" --split integrator.');
+    if (metrics.length === 0) throw new Error('Missing --metric (one for each metric): contract-dev query metrics --metric "Bridges" --metric "Swaps" --split integrator.');
     input.metrics = metrics;
     const split = wordFlag(flags, 'split');
     if (split) input.split = split;
@@ -486,7 +489,7 @@ export async function queryCommand(args: string[], opts: { live?: string; descri
       if (counterparty) input.counterparty = counterparty;
     }
   }
-  if (noun === 'metric' || noun === 'metrics' || noun === 'data' || noun === 'table' || noun === 'alerts' || ACTIVITY.includes(noun)) {
+  if (noun === 'metric' || noun === 'metrics' || noun === 'table' || ACTIVITY.includes(noun)) {
     // every set of rows but events counts in whole days: --last 1d and up, 2w is 14
     const last = lastFlag(flags);
     if (last !== undefined) input.days = lastDays(last, ROWS_WORD[noun] ?? `The ${noun}`);
@@ -505,7 +508,7 @@ export async function queryCommand(args: string[], opts: { live?: string; descri
   // a question is answered where asked; a table kept under Tables is `table create` (--save, the snapshot under Queries, went 2026-10-28)
   if (['save', 'title', 'draw', 'keep'].some((k) => flag(flags, k) !== undefined)) throw new Error('--save is gone: a table kept under Tables is made from events: contract-dev table create "<name>" --on <what> --each <Event>, or --on table:"<name>" with the same flags to build on one (contract-dev table help).');
   if (opts.live) input.save = { title: opts.live, ...(opts.description ? { description: opts.description } : {}), ...(opts.hidden ? { listed: false } : {}) };
-  const r = (await runTool(requireAuth(), noun === 'table' ? 'query_data' : `query_${noun}`, input)) as Record<string, unknown>;
+  const r = (await runTool(requireAuth(), `query_${noun}`, input)) as Record<string, unknown>;
   const matched = Number(r.matched ?? 0);
   const returned = Number(r.returned ?? 0);
   const grouped = r.grouped as { by: string[]; measure: string } | undefined;

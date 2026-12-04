@@ -1,5 +1,5 @@
 // The agent skill: the instructions that let Claude Code, Codex, Cursor and other coding
-// agents drive this CLI. It ships inside the package; `skills install` copies it to the
+// agents drive this CLI. It ships inside the package; `skill install` copies it to the
 // folders the agents read. Two folders cover them all: `.claude/skills` (Claude Code; Cursor
 // and Copilot read it too) and `.agents/skills`, the shared one (Codex, Cursor, Gemini CLI,
 // Copilot). Each copy carries a marker with the CLI version that wrote it, so an upgrade can
@@ -11,16 +11,17 @@ import { createInterface } from 'node:readline';
 import { parseFlags } from './_args';
 import { cliVersion } from '../version';
 import { apiRequest, resolveAuth } from '../credentials';
+import { showHelp } from './_help';
 
 const SKILL = 'contract-dev';
 const MARKER = '.contract-dev-skill.json';
 
-const HELP = `contract-dev skills — the agent skill for Claude Code, Codex, Cursor and other coding agents
+const HELP = `contract-dev skill — the agent skill for Claude Code, Codex, Cursor and other coding agents
 
 Usage:
-  contract-dev skills install [--project] [--force]   Install it, or refresh it to this CLI's version
-  contract-dev skills status [--project]              Where it is installed and which version
-  contract-dev skills uninstall [--project]           Remove it (run this before npm uninstall)
+  contract-dev skill install [--project] [--force]   Install it, or refresh it to this CLI's version
+  contract-dev skill status [--project]              Where it is installed and which version
+  contract-dev skill uninstall [--project]           Remove it (run this before npm uninstall)
 
 The skill teaches an agent this CLI: how to find, read and set things up in your workspace,
 including setting up a protocol. It goes to two folders, which every major agent reads:
@@ -143,7 +144,7 @@ export async function fetchGuide(timeoutMs = 3_000): Promise<Guide | null> {
 
 const REFERENCE_START = /<!-- contract-dev:reference:start[^>]*-->/;
 const REFERENCE_END = '<!-- contract-dev:reference:end -->';
-const WRITTEN_BY = "<!-- Written by `contract-dev skills install` from the server: the same guide the Slack and Telegram assistant reads. Edit it in the server's lib/agent/guide.ts, not here. -->";
+const WRITTEN_BY = "<!-- Written by `contract-dev skill install` from the server: the same guide the Slack and Telegram assistant reads. Edit it in the server's lib/agent/guide.ts, not here. -->";
 
 /** A file with the block between `start` and `end` replaced by `body`; unchanged when the file has no block. */
 function withBlock(file: string, start: RegExp, end: string, name: string, version: string, body: string): string {
@@ -376,14 +377,14 @@ export async function offerSkillAfterLogin(opts: { install?: boolean; skip?: boo
   let yes = !!opts.install;
   if (!yes) {
     if (!opts.interactive || readPreferences().skillDeclined === true) {
-      console.log('Agent skill for Claude Code, Codex and Cursor: contract-dev skills install');
+      console.log('Agent skill for Claude Code, Codex and Cursor: contract-dev skill install');
       return null;
     }
     yes = await (opts.ask ?? askYesNo)('Install the agent skill for Claude Code, Codex, Cursor and other agents? (Y/n) ');
   }
   if (!yes) {
     writePreference('skillDeclined', true);
-    console.log('Skipped. Install it any time with: contract-dev skills install');
+    console.log('Skipped. Install it any time with: contract-dev skill install');
     return null;
   }
   const guide = await fetchGuide();
@@ -397,7 +398,7 @@ export async function offerSkillAfterLogin(opts: { install?: boolean; skip?: boo
 export async function skillsCommand(args: string[]): Promise<unknown> {
   const [sub, ...rest] = args;
   if (!sub || HELP_WORDS.includes(sub) || HELP_WORDS.includes(rest[0] ?? '')) {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   const flags = parseFlags(rest);
@@ -422,7 +423,7 @@ export async function skillsCommand(args: string[]): Promise<unknown> {
     }
     if (targets.every((t) => t.state === 'missing')) {
       console.log('');
-      console.log(`Install it with: contract-dev skills install${project ? ' --project' : ''}`);
+      console.log(`Install it with: contract-dev skill install${project ? ' --project' : ''}`);
     }
     return { version, project, targets };
   }
@@ -437,5 +438,5 @@ export async function skillsCommand(args: string[]): Promise<unknown> {
     printOutcomes(outcomes);
     return { version, project, targets: outcomes };
   }
-  throw new Error(`Unknown skills command: ${sub}. Try: contract-dev skills help`);
+  throw new Error(`Unknown skills command: ${sub}. Try: contract-dev skill help`);
 }

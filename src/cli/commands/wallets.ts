@@ -9,24 +9,27 @@ import { requireChain } from '../data';
 import { apiRequest, requireAuth } from '../credentials';
 import { runTool } from '../tools';
 import { aboutFlag, addToBrief, sayBrief, type BriefAdded } from '../about';
-import { describeAccount, findWatchedAccount, parseChainId, renameCommand, unwatchCommand, type WatchedAccount } from './watch';
+import { describeAccount, parseChainId, type WatchedAccount } from './watch';
+import { goneCommand } from './gone';
+import { showHelp, unknownCommand } from './_help';
+import { table } from '../view';
 
-const HELP = `contract-dev wallets — watch wallets (addresses with no code) beside your contracts
+const HELP = `contract-dev wallet — the wallets you watch (addresses with no code) beside your contracts
 
 Usage:
   contract-dev watch wallet <address> [--chain <id|name>] [--name <label>] [--group <name>] [--about "<role>"]
                                                        Watch a wallet on one chain; --group puts it in a group of wallets;
                                                        --about adds a line on its role to the workspace's brief (an agent
                                                        gives it, or --no-about in a setup)
-  contract-dev wallets list [--chain <id>]             List watched wallets
-  contract-dev wallets add <address> [flags]           The same as watch wallet
-  contract-dev wallets rename <address> <name> [--chain <id>]   Rename a watched wallet (clears with "")
-  contract-dev wallets remove <address> [--chain <id>] Stop watching it (its monitors and tracked values go with it)
+  contract-dev wallet [--chain <id>]                   List watched wallets
+  contract-dev rename <address> <name> [--chain <id>]  Rename a watched wallet (clears with "")
+  contract-dev unwatch <address> [--chain <id>]        Stop watching it (its alerts and metrics go with it)
+  contract-dev wallet <0x…> [--approvals | --txs]      Any wallet's tokens, watched or not (the explorer)
 
 A wallet is watched per (chain, address): watch it on another chain with a second call. Its dashboard is
 /wallets/<chain>/<address>. Its activity reads like a contract's: \`contract-dev query transactions --on <name>\`
 (sent and received), \`query transfers --on <name> --out\` (what left it). A balance alert is a tracked
-balance(self) with \`contract-dev notify add alert\`. A group holds contracts or wallets, never both.
+balance(self) with \`contract-dev alert create\`. A group holds contracts or wallets, never both.
 A contract (an address with code) is refused here: watch it with \`contract-dev watch <address>\`.
 `;
 
@@ -83,54 +86,51 @@ async function listWallets(args: string[]): Promise<WatchedAccount[]> {
     console.log('No watched wallets.');
     return [];
   }
-  for (const w of wallets) {
-    console.log(`${String(w.chainId).padEnd(8)} ${w.address}  ${w.name ?? ''}`.trimEnd());
-  }
+  for (const line of table(wallets, [
+    { header: 'Chain', value: (w) => String(w.chainId) },
+    { header: 'Address', value: (w) => w.address },
+    { header: 'Name', value: (w) => w.name ?? '' },
+  ]))
+    console.log(line);
   return wallets;
 }
 
 /** `contract-dev watch wallet <address> …` */
 export async function watchWalletCommand(args: string[]): Promise<WatchedAccount | void> {
   if (args[0] === undefined || args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
-    console.log(HELP);
+    showHelp(HELP);
     return;
   }
   return await addWallet(args);
 }
 
-/** `contract-dev wallets <verb>` */
+/**
+ * `contract-dev wallet`: the list. 6.0.0 (2026-12-01): a wallet is started, named and stopped with the words a
+ * contract uses (`watch wallet`, `rename`, `unwatch`); the second spellings under `wallet` are refused with them.
+ */
 export async function walletsCommand(args: string[]): Promise<unknown> {
   const [sub, ...rest] = args;
+  const said = rest.join(' ');
   switch (sub) {
     case undefined:
     case 'list':
       return await listWallets(sub === undefined ? args : rest);
     case 'add':
     case 'watch':
-      return await addWallet(rest);
+      throw new Error(goneCommand(`wallet ${sub}`, `watch wallet ${said || '<address> --chain <id>'}`, 'a wallet is watched with watch wallet.'));
     case 'rename':
-      return await renameCommand(rest);
+      throw new Error(goneCommand('wallet rename', `rename ${said || '<address> <name>'}`, 'a wallet is renamed with rename, as a contract is.'));
     case 'remove':
     case 'rm':
-    case 'unwatch': {
-      // one at a time, by address: the row is matched whatever its kind
-      const flags = parseFlags(rest);
-      const address = requirePositional(flags._ as string[], 0, 'address');
-      const chainRaw = flag(flags, 'chain');
-      const auth = requireAuth();
-      const target = await findWatchedAccount(auth, address, chainRaw === undefined ? undefined : parseChainId(chainRaw, '--chain'), 'wallet');
-      return await unwatchCommand([target.address, ...(chainRaw ? ['--chain', chainRaw] : [])]);
-    }
+    case 'unwatch':
+      throw new Error(goneCommand(`wallet ${sub}`, `unwatch ${said || '<address>'}`, 'a wallet stops being watched with unwatch, as a contract does.'));
     case 'help':
     case '-h':
     case '--help':
-      console.log(HELP);
+      showHelp(HELP);
       return;
     default:
       if (sub.startsWith('--')) return await listWallets(args);
-      if (/^0x[0-9a-fA-F]{40}$/.test(sub)) return await addWallet(args);
-      console.error(`Unknown wallets subcommand: ${sub}\n`);
-      console.error(HELP);
-      process.exit(1);
+      throw unknownCommand('wallet', sub, ['list']);
   }
 }

@@ -55,7 +55,7 @@ describe('group show', () => {
         expect(out[10]).toMatch(/^ {2}tvl {2,}TVL {2,}totalAssets\(\) {2,}usd {2,}from decimals\(\)$/);
         expect(out[11]).toMatch(/^ {2}util {2,}Utilisation {2,}utilization\(address\) \(0x88e6.*… {2,}pct {2,}16$/);
         expect(out[12]).toBe('');
-        expect(out[13]).toBe('Monitors (2)');
+        expect(out[13]).toBe('Alerts (2)');
         expect(out[14]).toMatch(/^ {2}Name {2,}Column {2,}When {2,}Contracts {2,}States$/);
         expect(out[15]).toMatch(/^ {2}Pool draining {2,}tvl {2,}below 1\.00M \(warn 10% before\) {2,}14 {2,}ok 12 · warning 1 · breached 1$/);
         expect(out[16]).toMatch(/^ {2}Over-utilised {2,}util {2,}above cap {2,}14 {2,}—$/);
@@ -70,9 +70,9 @@ describe('group show', () => {
 
     it('an empty group says so, one line per section; `group <name>` and `groups` read as show', async () => {
         const calls = mockApi({ 'POST /api/mainnet/tools/describe_group': () => ok({ group: 'empty', contracts: 0, namePattern: null, rules: [], columns: [], monitors: [], members: [] }) });
-        await run(['groups', 'empty']);
+        await run(['group', 'empty']);
         expect(calls[0].body).toEqual({ input: { group: 'empty' } });
-        expect(printed()).toEqual(['empty · 0 contracts', '', 'No rules.', '', 'No columns.', '', 'No monitors.', '', 'No members.']);
+        expect(printed()).toEqual(['empty · 0 contracts', '', 'No rules.', '', 'No columns.', '', 'No alerts.', '', 'No members.']);
         await groupCommand(['show']);
         expect(printed().at(-1)).toMatch(/^contract-dev group — /);
         expect(calls).toHaveLength(1);
@@ -131,7 +131,7 @@ describe('group rule add', () => {
         await expect(groupCommand(['rule', 'add', 'pools', '--registry', POOL_C])).rejects.toThrow(/--registry needs --function/);
         await expect(groupCommand(['rule', 'add', 'pools', '--factory', FACTORY, '--function', 'all()'])).rejects.toThrow(/--function goes with --registry/);
         await expect(groupCommand(['rule', 'add', 'pools', '--registry', POOL_C, '--function', 'all()', '--event', 'X'])).rejects.toThrow(/--event and --field go with --factory/);
-        await expect(groupCommand(['rule', 'add', '--factory', FACTORY])).rejects.toThrow(/Missing required group/);
+        await expect(groupCommand(['rule', 'add', '--factory', FACTORY])).rejects.toThrow(/Missing the group/);
         expect(calls).toHaveLength(0);
     });
 });
@@ -169,7 +169,7 @@ describe('group column add', () => {
 
     it('refuses a missing label or read, an unknown unit or type, a word that is not a number', async () => {
         const calls = mockApi({});
-        await expect(groupCommand(['column', 'add', 'vaults', '--read', 'totalAssets()'])).rejects.toThrow(/Missing required --label/);
+        await expect(groupCommand(['column', 'add', 'vaults', '--read', 'totalAssets()'])).rejects.toThrow(/Missing --label/);
         await expect(groupCommand(['column', 'add', 'vaults', '--label', 'x'])).rejects.toThrow(/one read on every member .*or a formula/);
         await expect(groupCommand(['column', 'add', 'vaults', '--label', 'x', '--read', 'f()', '--formula', 'a - b'])).rejects.toThrow(/not both/);
         await expect(groupCommand(['column', 'add', 'vaults', '--label', 'x', '--read', 'f()', '--unit', 'bananas'])).rejects.toThrow(/--unit must be one of usd, int, pct, duration, rate, raw/);
@@ -179,21 +179,25 @@ describe('group column add', () => {
     });
 });
 
-describe('group monitor add', () => {
+describe('an alert on a group\'s column is made with alerts create (6.0.0)', () => {
     useEnvAuth();
 
-    it('--when and --warn go as formulas; prints the sentence and how many contracts it covers', async () => {
-        const words = 'Assets below $1.00M on any vault, warning 10% before';
-        const calls = mockApi({ 'POST /api/mainnet/tools/add_group_monitor': () => ok({ group: 'vaults', monitor: { id: 'inv9', name: 'Vault draining', columnKey: 'assets', op: 'lt', threshold: 1_000_000, warnPct: 10, words, contracts: 3 }, contracts: 3 }) });
-        await run(['group', 'monitor', 'add', 'vaults', '--name', 'Vault draining', '--column', 'assets', '--when', 'value < 1000000', '--warn', 'value < 1100000']);
-        expect(calls[0].body).toEqual({ input: { group: 'vaults', name: 'Vault draining', column: 'assets', when: 'value < 1000000', warn: 'value < 1100000' } });
-        expect(printed()).toEqual(['Added monitor "Vault draining" (inv9) to vaults.', words, 'Covers 3 contracts.']);
+    it('alert create --on group:<group> --column sends create_alert; prints the sentence and how many contracts it covers', async () => {
+        const words = 'Assets below $1.00M on any vault';
+        const calls = mockApi({ 'POST /api/mainnet/tools/create_alert': () => ok({ type: 'condition', kind: 'group column', group: 'vaults', alert: { id: 'inv9', name: 'Vault draining', words, contracts: 3 }, contracts: 3 }) });
+        await run(['alert', 'create', 'Vault draining', '--on', 'group:vaults', '--column', 'assets', '--when', 'value < 1000000']);
+        expect(calls[0].body).toEqual({ input: { name: 'Vault draining', on: 'group:vaults', column: 'assets', when: 'value < 1000000' } });
+        expect(printed()).toEqual(['Created alert "Vault draining" (inv9) on vaults.', words, 'Covers 3 contracts, and each that joins the group.']);
+        // it sends where the workspace's alerts go: the server says so, in its words
+        mockApi({ 'POST /api/mainnet/tools/create_alert': () => ({ status: 400, payload: { ok: false, error: 'An alert on a group\'s column sends where the workspace\'s alerts go: leave --to out.', code: 'INVALID' } }) });
+        await expect(run(['alert', 'create', 'X', '--on', 'group:vaults', '--column', 'assets', '--when', 'value < 1', '--to', '#alerts'])).rejects.toThrow('An alert on a group\'s column sends where the workspace\'s alerts go: leave --to out.');
     });
 
-    it('--when sends one formula; the server judges it', async () => {
-        const calls = mockApi({ 'POST /api/mainnet/tools/add_group_monitor': () => ({ payload: { ok: true, result: { group: 'vaults', monitor: { id: 'g1', name: 'x', words: 'x: assets below 1000000' }, contracts: 3 }, ms: 40 } }) });
-        await groupCommand(['monitor', 'add', 'vaults', '--name', 'x', '--column', 'assets', '--when', 'value < 1000000']);
-        expect(calls[0].body.input).toEqual({ group: 'vaults', name: 'x', column: 'assets', when: 'value < 1000000' });
+    it('group monitor add and delete are refused with the alerts line', async () => {
+        const calls = mockApi({});
+        await expect(groupCommand(['monitor', 'add', 'vaults', '--name', 'x', '--column', 'assets', '--when', 'value < 1000000'])).rejects.toThrow('Say: contract-dev alert create "<name>" --on group:vaults --column <key> --when "<formula>"');
+        await expect(groupCommand(['monitor', 'delete', 'vaults', 'Vault draining'])).rejects.toThrow('Say: contract-dev alert delete "Vault draining"');
+        expect(calls).toHaveLength(0);
     });
 });
 
@@ -294,7 +298,7 @@ describe('factory', () => {
         await expect(factoryCommand([FACTORY, '--watch'])).rejects.toThrow(/--watch needs --group <name>/);
         await expect(factoryCommand([FACTORY, '--group', 'pools'])).rejects.toThrow(/--group goes with --watch/);
         await expect(factoryCommand([FACTORY, '--limit', '0'])).rejects.toThrow(/--limit must be a positive whole number/);
-        await expect(factoryCommand(['--chain', '1'])).rejects.toThrow(/Missing required factory's address/);
+        await expect(factoryCommand(['--chain', '1'])).rejects.toThrow(/Missing the factory's address/);
         await factoryCommand(['help']);
         expect(printed()[0]).toMatch(/^contract-dev factory — /);
         expect(calls).toHaveLength(0);

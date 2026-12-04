@@ -28,7 +28,7 @@ describe('tool list / show', () => {
 
     it('list prints name, scope and title; `tools` is the noun; --json gets the catalogue', async () => {
         const calls = mockApi({ 'GET /api/mainnet/tools': () => ({ payload: { tools } }) });
-        const result = await run(['tools']);
+        const result = await run(['tool']);
         const out = printed();
         expect(out[0]).toMatch(/^Name {2,}Scope {2,}Title$/);
         expect(out[1]).toMatch(/^find {2,}read {2,}Find$/);
